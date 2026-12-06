@@ -2,7 +2,7 @@
   "use strict";
 
   const G = window.WeldGeom;
-  const TOOL_NAMES = { select: "选择", line: "直线", ellipse: "椭圆", arc: "圆弧" };
+  const TOOL_NAMES = { select: "选择", line: "直线", ellipse: "椭圆", arc: "圆弧", rect: "矩形" };
   const SNAP_LABELS = {
     endpoint: "端点", midpoint: "中点", intersection: "交点", center: "圆心",
     line: "直线", arc: "圆弧", ellipse: "椭圆", tangent: "切点",
@@ -32,7 +32,7 @@
     previewEnd: null,
     interaction: null,
     projectHandle: null,
-    projectName: "未命名.annot.json",
+    projectName: "未命名.annot",
     lastPointer: null,
     pointerSeen: false,
     seq: 1,
@@ -98,6 +98,9 @@
     $("toolLine").addEventListener("click", () => setTool("line"));
     $("toolEllipse").addEventListener("click", () => setTool("ellipse"));
     $("toolArc").addEventListener("click", () => setTool("arc"));
+    $("toolRect").addEventListener("click", () => setTool("rect"));
+    $("exportEmf").addEventListener("click", exportEmf);
+    $("copyVisio").addEventListener("click", copyEmfToVisio);
     $("zoomIn").addEventListener("click", () => zoomBy(1.1));
     $("zoomOut").addEventListener("click", () => zoomBy(1 / 1.1));
     $("zoomFit").addEventListener("click", fitWindow);
@@ -190,6 +193,7 @@
       else if (lower === "l") setTool("line");
       else if (lower === "e") setTool("ellipse");
       else if (lower === "a") setTool("arc");
+      else if (lower === "r") setTool("rect");
     });
   }
 
@@ -396,6 +400,7 @@
   }
 
   function selectOnly(kind, id) {
+    if (kind === "layer" && layerById(id) && layerById(id).locked) return;
     state.selection = [{ kind, id }];
   }
 
@@ -404,6 +409,8 @@
   }
 
   function toggleSelection(kind, id) {
+    const layer = kind === "layer" ? layerById(id) : null;
+    if (layer && layer.locked && !isSelected(kind, id)) return;
     const list = (state.selection || []).slice();
     const index = list.findIndex((item) => item.kind === kind && item.id === id);
     if (index >= 0) list.splice(index, 1);
@@ -472,13 +479,15 @@
     if (sel.obj.type === "line") return "直线";
     if (sel.obj.type === "arc") return "圆弧";
     if (sel.obj.type === "ellipse") return "椭圆";
+    if (sel.obj.type === "rect") return "矩形";
     return "交点";
   }
 
   function currentHint() {
-    if (state.tool === "select") return "点击选中。拖控制柄改端点、半径或角度。方向键微调 1 像素，Shift 为 10 像素。空白处拖出矩形可框选。";
+    if (state.tool === "select") return "悬停圆弧可拖半径，悬停圆心可移动。方向键微调 1 像素，Shift 为 10 像素。空白处拖出矩形可框选。";
     if (state.tool === "line") return "按下拖动、松开生成。靠近端点、中点或其他线会吸附。Shift 锁定水平或竖直。短于 1 像素不生成。";
     if (state.tool === "ellipse") return "按下定圆心，拖到外接矩形一角后松开。靠近直线会贴边。Shift 画正圆。过小不生成。";
+    if (state.tool === "rect") return "从一角拖到对角后松开。Shift 画正方形。宽或高小于 1 像素不生成。";
     if (state.draft && state.draft.type === "arc" && state.draft.step >= 2) {
       return "第 3 下只取终点方位角，半径不变。终点靠近直线或圆弧时会吸到交点。只生成劣弧。";
     }
@@ -505,13 +514,14 @@
   function updateActionButtons() {
     const index = selectedLayerIndex();
     const layer = index >= 0 ? state.layers[index] : null;
-    $("layerUp").disabled = !layer || index === state.layers.length - 1;
-    $("layerDown").disabled = !layer || index === 0;
-    $("layerTop").disabled = !layer || index === state.layers.length - 1;
-    $("layerBottom").disabled = !layer || index === 0;
-    $("layerBackground").disabled = !layer || layer.isBackground;
-    $("layerReplace").disabled = !layer;
-    $("layerDelete").disabled = !layer;
+    const editable = layer && !layer.locked;
+    $("layerUp").disabled = !editable || index === state.layers.length - 1;
+    $("layerDown").disabled = !editable || index === 0;
+    $("layerTop").disabled = !editable || index === state.layers.length - 1;
+    $("layerBottom").disabled = !editable || index === 0;
+    $("layerBackground").disabled = !editable || layer.isBackground;
+    $("layerReplace").disabled = !editable;
+    $("layerDelete").disabled = !editable;
     const items = selectedItems();
     $("copyShape").disabled = !items.length;
     $("deleteSel").disabled = !items.length;
@@ -523,6 +533,10 @@
 
   function contentShapes() {
     const shapes = state.shapes.slice();
+    if (state.draft && state.draft.type === "rect") {
+      const box = G.rectangleFromCorners(state.draft.x1, state.draft.y1, state.draft.x2, state.draft.y2, false);
+      shapes.push(Object.assign({ type: "rect" }, box, { lineWidth: G.DEFAULT_STYLE.rect.lineWidth }));
+    }
     if (state.draft && state.draft.type === "line") {
       shapes.push({
         type: "line",
@@ -717,6 +731,11 @@
       if (shape.rx > 0 && shape.ry > 0) ctx.ellipse(shape.cx, shape.cy, shape.rx, shape.ry, 0, 0, Math.PI * 2);
       return;
     }
+    if (shape.type === "rect") {
+      ctx.beginPath();
+      if (shape.w > 0 && shape.h > 0) ctx.rect(shape.x, shape.y, shape.w, shape.h);
+      return;
+    }
     const marker = G.markerMetrics(shape.lineWidth);
     ctx.beginPath();
     ctx.arc(shape.x, shape.y, marker.radius, 0, Math.PI * 2);
@@ -751,6 +770,13 @@
   function drawDraft(ctx) {
     if (state.draft && state.draft.type === "line") {
       drawShape(ctx, Object.assign({ type: "line" }, state.draft, G.DEFAULT_STYLE.line));
+      return;
+    }
+    if (state.draft && state.draft.type === "rect") {
+      const box = G.rectangleFromCorners(state.draft.x1, state.draft.y1, state.draft.x2, state.draft.y2, false);
+      if (box.w > 0 && box.h > 0) {
+        drawShape(ctx, Object.assign({ type: "rect" }, box, G.DEFAULT_STYLE.rect));
+      }
       return;
     }
     if (state.draft && state.draft.type === "ellipse") {
@@ -909,6 +935,18 @@
         Object.assign({ id: "p2" }, screenPoint(sel.obj.x2, sel.obj.y2)),
       ];
     }
+    if (sel.kind === "shape" && sel.obj.type === "rect" && sel.obj.w > 0 && sel.obj.h > 0) {
+      const shape = sel.obj;
+      const right = shape.x + shape.w;
+      const bottom = shape.y + shape.h;
+      const cx = shape.x + shape.w / 2;
+      const cy = shape.y + shape.h / 2;
+      return [
+        ["nw", shape.x, shape.y], ["n", cx, shape.y], ["ne", right, shape.y],
+        ["e", right, cy], ["se", right, bottom], ["s", cx, bottom],
+        ["sw", shape.x, bottom], ["w", shape.x, cy],
+      ].map(([id, x, y]) => Object.assign({ id }, screenPoint(x, y)));
+    }
     if (sel.kind === "shape" && sel.obj.type === "ellipse" && sel.obj.rx > 0 && sel.obj.ry > 0) {
       const shape = sel.obj;
       return [
@@ -949,9 +987,14 @@
     return best;
   }
 
+  function layerById(id) {
+    return state.layers.find((layer) => layer.id === id) || null;
+  }
+
   function hitLayer(x, y) {
     for (let i = state.layers.length - 1; i >= 0; i--) {
       const layer = state.layers[i];
+      if (layer.locked) continue;
       if (G.pointInRect(x, y, { x: layer.x, y: layer.y, w: layer.width, h: layer.height })) return layer;
     }
     return null;
@@ -999,6 +1042,16 @@
       requestRender();
       return;
     }
+    if (state.tool === "rect") {
+      const snapped = snapPoint(snapGuides(), pos.world.x, pos.world.y, state.zoom);
+      const point = snapped || pos.world;
+      showSnap(snapped);
+      state.draft = { type: "rect", x1: point.x, y1: point.y, x2: point.x, y2: point.y };
+      state.interaction = { mode: "rect", pointerId: event.pointerId };
+      capture(event);
+      requestRender();
+      return;
+    }
     if (state.tool === "arc") { handleArcClick(pos); return; }
     handleSelectDown(event, pos);
   }
@@ -1035,6 +1088,24 @@
         showSnap(hit);
         const note = hit ? snapLabel(hit) + "，" : "";
         setStatus(note + "长度 " + G.lineLength(state.draft.x1, state.draft.y1, state.draft.x2, state.draft.y2).toFixed(1));
+        syncBounds(live);
+        requestRender();
+        return;
+      }
+      if (interaction.mode === "rect") {
+        const hit = event.shiftKey
+          ? null
+          : snapPoint(snapGuides(), live.world.x, live.world.y, state.zoom);
+        const point = hit || live.world;
+        const box = G.rectangleFromCorners(state.draft.x1, state.draft.y1, point.x, point.y, event.shiftKey);
+        state.draft.x2 = box.x + (point.x < state.draft.x1 ? 0 : box.w);
+        state.draft.y2 = box.y + (point.y < state.draft.y1 ? 0 : box.h);
+        if (event.shiftKey) {
+          state.draft.x2 = box.x === state.draft.x1 ? box.x + box.w : box.x;
+          state.draft.y2 = box.y === state.draft.y1 ? box.y + box.h : box.y;
+        }
+        showSnap(hit);
+        setStatus((hit ? snapLabel(hit) + "，" : "") + "宽 " + box.w.toFixed(1) + "，高 " + box.h.toFixed(1));
         syncBounds(live);
         requestRender();
         return;
@@ -1112,6 +1183,27 @@
       requestRender();
       return;
     }
+    if (interaction.mode === "rect") {
+      const draft = state.draft;
+      state.draft = null;
+      state.interaction = null;
+      const box = draft ? G.rectangleFromCorners(draft.x1, draft.y1, draft.x2, draft.y2, false) : null;
+      if (box && box.w >= 1 && box.h >= 1) {
+        const shape = Object.assign({ id: uid("shp"), type: "rect" }, box, G.DEFAULT_STYLE.rect);
+        state.shapes.push(shape);
+        selectOnly("shape", shape.id);
+        commitChange();
+        setStatus("已添加矩形");
+        syncProps();
+      } else {
+        setStatus("矩形过小，未生成");
+      }
+      state.snapPreview = null;
+      syncBounds(pos);
+      updateChrome();
+      requestRender();
+      return;
+    }
     if (interaction.mode === "ellipse") {
       const draft = state.draft;
       state.draft = null;
@@ -1140,11 +1232,13 @@
     }
     const changed = interaction.mode !== "pending-move" && changedObject(interaction);
     const snapped = interaction.lastSnap;
+    const finishedMode = interaction.mode;
     state.interaction = null;
     state.snapPreview = null;
     if (changed) {
       commitChange();
-      setStatus(snapped ? "已移动，" + snapLabel(snapped) : "已移动");
+      const verb = finishedMode === "arc-radius" ? "已修改半径" : finishedMode === "rect-resize" ? "已调整矩形" : "已移动";
+      setStatus(snapped ? verb + "，" + snapLabel(snapped) : verb);
     }
     syncBounds(pos);
     refreshGeomNumbers();
@@ -1167,6 +1261,7 @@
         if (G.shapeHitsRect(shape, rect)) hits.push({ kind: "shape", id: shape.id });
       });
       state.layers.forEach((layer) => {
+        if (layer.locked) return;
         if (G.layerHitsRect(layer, rect)) hits.push({ kind: "layer", id: layer.id });
       });
       if (interaction.additive) {
@@ -1202,9 +1297,10 @@
       const shape = state.shapes.find((item) => item.id === interaction.id);
       return shape && JSON.stringify(shape) !== JSON.stringify(interaction.orig);
     }
-    if (interaction.mode === "resize") {
-      const layer = state.layers.find((item) => item.id === interaction.id);
-      return layer && JSON.stringify(layer) !== JSON.stringify(interaction.orig);
+    if (interaction.mode === "resize" || interaction.mode === "arc-radius" || interaction.mode === "rect-resize") {
+      const list = interaction.mode === "resize" ? state.layers : state.shapes;
+      const item = list.find((entry) => entry.id === interaction.id);
+      return item && JSON.stringify(item) !== JSON.stringify(interaction.orig);
     }
     return false;
   }
@@ -1219,7 +1315,7 @@
       });
       (interaction.layers || []).forEach((item) => {
         const layer = state.layers.find((entry) => entry.id === item.id);
-        if (!layer) return;
+        if (!layer || layer.locked) return;
         layer.x = item.orig.x + dx;
         layer.y = item.orig.y + dy;
       });
@@ -1236,7 +1332,7 @@
         });
         (interaction.layers || []).forEach((item) => {
           const layer = state.layers.find((entry) => entry.id === item.id);
-          if (!layer) return;
+          if (!layer || layer.locked) return;
           layer.x += hit.dx;
           layer.y += hit.dy;
         });
@@ -1314,9 +1410,40 @@
       if (hit) setStatus(snapLabel(hit));
       return;
     }
+    if (interaction.mode === "arc-radius") {
+      const shape = state.shapes.find((item) => item.id === interaction.id);
+      if (!shape) return;
+      Object.assign(shape, interaction.orig);
+      const guides = snapGuides(new Set([shape.id]));
+      const hit = snapArcRadius(interaction.orig.cx, interaction.orig.cy, world.x, world.y, guides, state.zoom);
+      const radius = hit ? hit.radius : G.lineLength(interaction.orig.cx, interaction.orig.cy, world.x, world.y);
+      if (radius >= 1) shape.r = radius;
+      interaction.lastSnap = hit;
+      showSnap(hit);
+      setStatus((hit ? snapLabel(hit) + "，" : "") + "半径 " + shape.r.toFixed(1));
+      return;
+    }
+    if (interaction.mode === "rect-resize") {
+      const shape = state.shapes.find((item) => item.id === interaction.id);
+      if (!shape) return;
+      const rect = G.resizeRect(
+        interaction.handle,
+        { x: interaction.orig.x, y: interaction.orig.y, w: interaction.orig.w, h: interaction.orig.h },
+        dx,
+        dy,
+        false,
+        0,
+        0
+      );
+      shape.x = rect.x;
+      shape.y = rect.y;
+      shape.w = rect.w;
+      shape.h = rect.h;
+      return;
+    }
     if (interaction.mode === "resize") {
       const layer = state.layers.find((item) => item.id === interaction.id);
-      if (!layer) return;
+      if (!layer || layer.locked) return;
       const rect = G.resizeRect(
         interaction.handle,
         { x: interaction.orig.x, y: interaction.orig.y, w: interaction.orig.width, h: interaction.orig.height },
@@ -1368,6 +1495,7 @@
     else if (key === "ArrowUp") dy = -step;
     else if (key === "ArrowDown") dy = step;
     items.forEach((item) => {
+      if (item.kind === "layer" && item.obj.locked) return;
       if (item.kind === "shape") Object.assign(item.obj, G.translateShape(item.obj, dx, dy));
       else {
         item.obj.x += dx;
@@ -1394,7 +1522,7 @@
     state.interaction = {
       mode: "pending-move",
       shapes: items.filter((item) => item.kind === "shape").map((item) => ({ id: item.obj.id, orig: clone(item.obj) })),
-      layers: items.filter((item) => item.kind === "layer").map((item) => ({ id: item.obj.id, orig: clone(item.obj) })),
+      layers: items.filter((item) => item.kind === "layer" && !item.obj.locked).map((item) => ({ id: item.obj.id, orig: clone(item.obj) })),
       startWorld: pos.world,
       startScreen: pos,
       pointerId: event.pointerId,
@@ -1405,7 +1533,7 @@
   function handleSelectDown(event, pos) {
     const single = selectedObject();
     const handle = hitActiveHandle(pos.sx, pos.sy);
-    if (handle && single && single.kind === "layer") {
+    if (handle && single && single.kind === "layer" && !single.obj.locked) {
       state.interaction = {
         mode: "resize", id: single.obj.id, handle, orig: clone(single.obj),
         startWorld: pos.world, startScreen: pos, pointerId: event.pointerId,
@@ -1415,7 +1543,8 @@
     }
     if (handle && single && single.kind === "shape") {
       state.interaction = {
-        mode: "shape-handle", id: single.obj.id, handle, orig: clone(single.obj),
+        mode: single.obj.type === "rect" ? "rect-resize" : "shape-handle",
+        id: single.obj.id, handle, orig: clone(single.obj),
         startWorld: pos.world, startScreen: pos, pointerId: event.pointerId,
       };
       capture(event);
@@ -1423,6 +1552,19 @@
     }
     const shape = G.hitTestShape(state.shapes, pos.world.x, pos.world.y, G.HIT_SCREEN_PX / state.zoom);
     if (shape) {
+      const grouped = state.selection && state.selection.length > 1 && isSelected("shape", shape.id);
+      if (shape.type === "arc" && !event.shiftKey && !grouped) {
+        if (!isSelected("shape", shape.id)) selectOnly("shape", shape.id);
+        state.interaction = {
+          mode: "arc-radius", id: shape.id, orig: clone(shape),
+          startWorld: pos.world, startScreen: pos, pointerId: event.pointerId,
+        };
+        capture(event);
+        syncProps();
+        renderLayers();
+        requestRender();
+        return;
+      }
       if (event.shiftKey) toggleSelection("shape", shape.id);
       else if (!isSelected("shape", shape.id)) selectOnly("shape", shape.id);
       beginMove(event, pos);
@@ -1522,7 +1664,7 @@
   }
 
   function updateArcPreview(pos) {
-    if (state.tool === "line" || state.tool === "ellipse") {
+    if (state.tool === "line" || state.tool === "ellipse" || state.tool === "rect") {
       showSnap(snapPoint(snapGuides(), pos.world.x, pos.world.y, state.zoom));
       requestRender();
       return;
@@ -1564,13 +1706,19 @@
     const handle = hitActiveHandle(pos.sx, pos.sy);
     if (handle) { scroller.style.cursor = HANDLE_CURSOR[handle] || "crosshair"; return; }
     const hit = G.hitTestShape(state.shapes, pos.world.x, pos.world.y, G.HIT_SCREEN_PX / state.zoom);
+    const grouped = state.selection && state.selection.length > 1 && hit && isSelected("shape", hit.id);
+    if (hit && hit.type === "arc" && !grouped) {
+      const angle = G.angleAt(hit.cx, hit.cy, pos.world.x, pos.world.y);
+      scroller.style.cursor = Math.abs(Math.cos(G.rad(angle))) >= Math.abs(Math.sin(G.rad(angle))) ? "ew-resize" : "ns-resize";
+      return;
+    }
     scroller.style.cursor = hit || hitLayer(pos.world.x, pos.world.y) ? "move" : "default";
   }
 
   function restoreInteraction() {
     const interaction = state.interaction;
     if (!interaction) return;
-    if (interaction.mode === "line" || interaction.mode === "ellipse" || interaction.mode === "marquee") {
+    if (interaction.mode === "line" || interaction.mode === "ellipse" || interaction.mode === "rect" || interaction.mode === "marquee") {
       if (interaction.mode !== "marquee") state.draft = null;
       state.snapPreview = null;
       return;
@@ -1583,7 +1731,7 @@
       const layer = state.layers.find((entry) => entry.id === item.id);
       if (layer) Object.assign(layer, item.orig);
     });
-    if (interaction.orig && interaction.mode === "shape-handle") {
+    if (interaction.orig && (interaction.mode === "shape-handle" || interaction.mode === "arc-radius" || interaction.mode === "rect-resize")) {
       const shape = state.shapes.find((item) => item.id === interaction.id);
       if (shape) Object.assign(shape, interaction.orig);
     }
@@ -1669,10 +1817,23 @@
     }
     for (let i = state.layers.length - 1; i >= 0; i--) {
       const layer = state.layers[i];
+      const row = document.createElement("div");
+      row.className = "layer-item";
+      if (layer.locked) row.classList.add("locked");
+      if (isSelected("layer", layer.id)) row.classList.add("selected");
+      const lock = document.createElement("button");
+      lock.type = "button";
+      lock.className = "icon-button layer-lock";
+      lock.title = layer.locked ? "已锁定，点击解锁" : "锁定图层";
+      lock.setAttribute("aria-label", lock.title);
+      lock.setAttribute("aria-pressed", layer.locked ? "true" : "false");
+      lock.innerHTML = layer.locked
+        ? '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.2" y="7" width="9.6" height="6.4" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"></rect><path d="M5.2 7 V5.1 a2.8 2.8 0 0 1 5.6 0 V7" fill="none" stroke="currentColor" stroke-width="1.4"></path></svg>'
+        : '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.2" y="7" width="9.6" height="6.4" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"></rect><path d="M5.2 7 V5.1 a2.8 2.8 0 0 1 5.6 0" fill="none" stroke="currentColor" stroke-width="1.4"></path></svg>';
+      lock.addEventListener("click", () => toggleLayerLock(layer.id));
       const button = document.createElement("button");
       button.type = "button";
-      button.className = "layer-item";
-      if (isSelected("layer", layer.id)) button.classList.add("selected");
+      button.className = "layer-main";
       const thumb = document.createElement("span");
       thumb.className = "thumb";
       const stored = images.get(layer.id);
@@ -1702,23 +1863,49 @@
         tag.textContent = "图片缺失";
         text.appendChild(tag);
       }
+      if (layer.locked) {
+        const tag = document.createElement("span");
+        tag.className = "tag";
+        tag.textContent = "已锁定";
+        text.appendChild(tag);
+      }
       button.append(thumb, text);
       button.addEventListener("click", (event) => {
+        if (layer.locked) {
+          setStatus("图层已锁定");
+          return;
+        }
         if (event.shiftKey) toggleSelection("layer", layer.id);
         else selectOnly("layer", layer.id);
         syncProps();
         renderLayers();
         requestRender();
       });
-      layerList.appendChild(button);
+      row.append(lock, button);
+      layerList.appendChild(row);
     }
     updateActionButtons();
+  }
+
+  function toggleLayerLock(id) {
+    const layer = layerById(id);
+    if (!layer) return;
+    layer.locked = !layer.locked;
+    if (layer.locked && state.selection) {
+      state.selection = state.selection.filter((item) => !(item.kind === "layer" && item.id === id));
+      if (!state.selection.length) state.selection = null;
+    }
+    commitChange();
+    renderLayers();
+    syncProps();
+    setStatus(layer.locked ? "已锁定，不能选中或修改" : "已解除锁定");
+    requestRender();
   }
 
   function swapLayer(direction) {
     const index = selectedLayerIndex();
     const next = index + direction;
-    if (index < 0 || next < 0 || next >= state.layers.length) return;
+    if (index < 0 || state.layers[index].locked || next < 0 || next >= state.layers.length) return;
     const current = state.layers[index];
     state.layers[index] = state.layers[next];
     state.layers[next] = current;
@@ -1729,7 +1916,7 @@
 
   function moveLayerEnd(toTop) {
     const index = selectedLayerIndex();
-    if (index < 0) return;
+    if (index < 0 || state.layers[index].locked) return;
     const [layer] = state.layers.splice(index, 1);
     if (toTop) state.layers.push(layer);
     else state.layers.unshift(layer);
@@ -1740,7 +1927,7 @@
 
   function makeBackground() {
     const index = selectedLayerIndex();
-    if (index < 0) return;
+    if (index < 0 || state.layers[index].locked) return;
     const [layer] = state.layers.splice(index, 1);
     state.layers.forEach((item) => { item.isBackground = false; });
     layer.isBackground = true;
@@ -1754,7 +1941,7 @@
 
   function deleteLayer(id) {
     const index = state.layers.findIndex((layer) => layer.id === id);
-    if (index < 0) return;
+    if (index < 0 || state.layers[index].locked) return;
     state.layers.splice(index, 1);
     images.delete(id);
     state.selection = (state.selection || []).filter((item) => !(item.kind === "layer" && item.id === id));
@@ -1772,7 +1959,7 @@
     const items = selectedItems();
     if (!items.length) return;
     const shapeIds = new Set(items.filter((item) => item.kind === "shape").map((item) => item.obj.id));
-    const layerIds = new Set(items.filter((item) => item.kind === "layer").map((item) => item.obj.id));
+    const layerIds = new Set(items.filter((item) => item.kind === "layer" && !item.obj.locked).map((item) => item.obj.id));
     state.shapes = state.shapes.filter((shape) => !shapeIds.has(shape.id));
     state.layers = state.layers.filter((layer) => !layerIds.has(layer.id));
     layerIds.forEach((id) => images.delete(id));
@@ -1804,6 +1991,7 @@
           x: item.obj.x + G.COPY_OFFSET,
           y: item.obj.y + G.COPY_OFFSET,
           isBackground: false,
+          locked: false,
         });
         if (stored) images.set(layer.id, stored);
         state.layers.push(layer);
@@ -1879,7 +2067,9 @@
           ? [["cx", "圆心 X"], ["cy", "圆心 Y"], ["r", "半径"], ["startAngle", "起始角 °"], ["endAngle", "终点角 °"]]
           : sel.obj.type === "ellipse"
             ? [["cx", "圆心 X"], ["cy", "圆心 Y"], ["rx", "横半径"], ["ry", "纵半径"]]
-            : [["x", "X"], ["y", "Y"]];
+            : sel.obj.type === "rect"
+              ? [["x", "X"], ["y", "Y"], ["w", "宽度"], ["h", "高度"]]
+              : [["x", "X"], ["y", "Y"]];
     const grid = document.createElement("div");
     grid.className = "fields";
     specs.forEach(([name, label]) => {
@@ -1907,6 +2097,7 @@
       box.type = "checkbox";
       box.checked = sel.obj.keepAspect !== false;
       box.addEventListener("change", () => {
+        if (sel.obj.locked) { box.checked = sel.obj.keepAspect !== false; return; }
         sel.obj.keepAspect = box.checked;
         commitChange();
         setStatus(box.checked ? "已保持宽高比" : "宽高已可分别修改");
@@ -1999,6 +2190,7 @@
     const values = readGeom();
     if (!values) { setStatus("请输入有效数字"); return; }
     if (sel.kind === "layer") {
+      if (sel.obj.locked) { setStatus("图层已锁定"); return; }
       const next = G.applyAspectSize(
         { w: sel.obj.width, h: sel.obj.height },
         { x: values.x, y: values.y, w: values.width, h: values.height },
@@ -2013,6 +2205,12 @@
       sel.obj.height = next.h;
     } else if (sel.obj.type === "line") {
       Object.assign(sel.obj, values);
+    } else if (sel.obj.type === "rect") {
+      if (!(values.w > 0) || !(values.h > 0)) { setStatus("宽和高都需大于 0"); return; }
+      sel.obj.x = values.x;
+      sel.obj.y = values.y;
+      sel.obj.w = values.w;
+      sel.obj.h = values.h;
     } else if (sel.obj.type === "ellipse") {
       if (!(values.rx > 0) || !(values.ry > 0)) { setStatus("横半径和纵半径都需大于 0"); return; }
       sel.obj.cx = values.cx;
@@ -2168,15 +2366,16 @@
     const index = selectedLayerIndex();
     if (index < 0) return;
     const layer = state.layers[index];
+    if (layer.locked) { setStatus("图层已锁定"); return; }
     const file = await pickFiles("image/*,.png,.jpg,.jpeg,.gif,.webp,.bmp", false);
     if (!file) return;
     try {
-      await attachImage(layer, file, layer.isBackground ? "background" : "keep");
+      await attachImage(layer, file, "keep");
       commitChange();
       syncBounds(anchorPoint());
       renderLayers();
       syncProps();
-      setStatus(layer.isBackground ? "已更换背景，尺寸改为图片像素" : "已更换图片，位置和尺寸保留");
+      setStatus("已更换图片，位置和大小与原图一致");
       requestRender();
     } catch (err) {
       setStatus(err.message || "无法读取图片");
@@ -2216,12 +2415,13 @@
         }
       }
     }
+    const annotIndex = files.findIndex((file) => /\.annot$/i.test(file.name) && !/\.json$/i.test(file.name));
     const jsonIndex = files.findIndex((file) => /\.json$/i.test(file.name));
-    if (jsonIndex >= 0) {
-      const handle = handles[jsonIndex] && handles[jsonIndex].kind !== "directory" ? handles[jsonIndex] : null;
-      const companions = files.filter((file, index) => index !== jsonIndex && isImageFile(file));
-      await loadProjectFile(files[jsonIndex], handle, companions);
-      if (files.filter((file) => /\.json$/i.test(file.name)).length > 1) setStatus("已打开第一个项目文件");
+    const projectIndex = annotIndex >= 0 ? annotIndex : jsonIndex;
+    if (projectIndex >= 0) {
+      const handle = handles[projectIndex] && handles[projectIndex].kind !== "directory" ? handles[projectIndex] : null;
+      const companions = files.filter((file, index) => index !== projectIndex && isImageFile(file));
+      await loadProjectFile(files[projectIndex], handle, companions);
       return;
     }
     const startedEmpty = state.layers.length === 0;
@@ -2254,11 +2454,14 @@
       if (canUsePicker("showOpenFilePicker")) {
         const [handle] = await window.showOpenFilePicker({
           multiple: false,
-          types: [{ description: "标注项目", accept: { "application/json": [".json"] } }],
+          types: [
+            { description: "标注项目", accept: { "application/octet-stream": [".annot"] } },
+            { description: "旧版项目", accept: { "application/json": [".json"] } },
+          ],
         });
         chosen = { file: await handle.getFile(), handle };
       } else {
-        const file = await pickFiles(".json,.annot.json,application/json", false);
+        const file = await pickFiles(".annot,.annot.json,.json,application/json", false);
         if (file) chosen = { file, handle: null };
       }
     } catch (err) {
@@ -2272,7 +2475,21 @@
 
   async function loadProjectFile(file, handle, companions) {
     let data;
-    try { data = JSON.parse(await file.text()); } catch (err) { setStatus("无法识别项目文件"); return; }
+    let packed = null;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const zipFile = bytes.length > 3 && bytes[0] === 0x50 && bytes[1] === 0x4b && !/\.json$/i.test(file.name);
+      if (zipFile) {
+        if (typeof JSZip === "undefined") { setStatus("无法读取项目，缺少打包组件"); return; }
+        const zip = await JSZip.loadAsync(bytes);
+        const entry = zip.file("project.json");
+        if (!entry) { setStatus("无法识别项目文件"); return; }
+        data = JSON.parse(await entry.async("string"));
+        packed = zip;
+      } else {
+        data = JSON.parse(new TextDecoder().decode(bytes));
+      }
+    } catch (err) { setStatus("无法识别项目文件"); return; }
     let parsed;
     try { parsed = G.parseProject(data); } catch (err) { setStatus(err.message || "无法识别项目文件"); return; }
     if (!(await ensureSavedOrDiscard())) return;
@@ -2297,6 +2514,7 @@
     syncProps();
     updateChrome();
     requestRender();
+    if (packed) await attachPackedImages(packed);
     const changed = await resolveImages(companions);
     state.dirty = changed;
     updateChrome();
@@ -2363,14 +2581,65 @@
     return changed;
   }
 
-  function suggestProjectName() {
-    return /\.json$/i.test(state.projectName) ? state.projectName : "未命名.annot.json";
+  function projectDownloadName() {
+    const name = state.projectName || "未命名.annot";
+    if (/\.annot$/i.test(name) && !/\.json$/i.test(name)) return name;
+    return name.replace(/\.annot\.json$/i, "").replace(/\.json$/i, "") + ".annot";
   }
 
-  function projectDownloadName() {
-    const name = suggestProjectName();
-    if (/\.annot\.json$/i.test(name)) return name;
-    return name.replace(/\.json$/i, "") + ".annot.json";
+  function exportStem() {
+    return projectDownloadName().replace(/\.annot$/i, "");
+  }
+
+  function imageExtension(type, path) {
+    if (type === "image/jpeg") return ".jpg";
+    if (type === "image/png") return ".png";
+    if (type === "image/gif") return ".gif";
+    if (type === "image/webp") return ".webp";
+    if (type === "image/bmp") return ".bmp";
+    const match = /\.(png|jpe?g|gif|webp|bmp)$/i.exec(path || "");
+    if (!match) return ".png";
+    return match[0].toLowerCase() === ".jpeg" ? ".jpg" : match[0].toLowerCase();
+  }
+
+  function packedImageName(id, ext) {
+    const safe = String(id || "image").replace(/[^A-Za-z0-9._-]+/g, "_");
+    return "images/" + safe + ext;
+  }
+
+  async function attachPackedImages(zip) {
+    for (const layer of state.layers) {
+      const name = layer.imageFile || "";
+      if (!name || name.indexOf("..") >= 0 || !/^images\/[^/]+$/.test(name)) continue;
+      const entry = zip.file(name);
+      if (!entry) continue;
+      try {
+        const blob = await entry.async("blob");
+        const file = new File([blob], name.split("/").pop(), { type: blob.type || "image/png" });
+        await attachImage(layer, file, "keep-path");
+      } catch (err) {
+        layer.pending = false;
+        layer.missing = true;
+      }
+    }
+  }
+
+  async function projectArchive() {
+    if (typeof JSZip === "undefined") throw new Error("缺少 JSZip");
+    const zip = new JSZip();
+    const layers = state.layers.map((layer) => Object.assign({}, layer));
+    for (const layer of layers) {
+      const stored = images.get(layer.id);
+      if (!stored || !stored.url) {
+        layer.imageFile = "";
+        continue;
+      }
+      const blob = await fetch(stored.url).then((response) => response.blob());
+      layer.imageFile = packedImageName(layer.id, imageExtension(blob.type, layer.path));
+      zip.file(layer.imageFile, blob);
+    }
+    zip.file("project.json", JSON.stringify(G.serializeProject(layers, state.shapes), null, 2));
+    return zip.generateAsync({ type: "blob", compression: "DEFLATE" });
   }
 
   function pathsFromDataTransfer(dataTransfer) {
@@ -2534,46 +2803,54 @@
   }
 
   async function saveProject() {
-    const text = JSON.stringify(G.serializeProject(state.layers, state.shapes), null, 2);
     const filename = projectDownloadName();
-    const usePicker = canUsePicker("showSaveFilePicker") || (state.projectHandle && state.projectHandle.createWritable);
-    let wroteFile = false;
-    if (!usePicker) downloadBlob(new Blob([text], { type: "application/json" }), filename);
-    try {
-      if (state.projectHandle && state.projectHandle.createWritable && canUsePicker("showSaveFilePicker")) {
-        const writable = await state.projectHandle.createWritable();
-        await writable.write(text);
-        await writable.close();
-        wroteFile = true;
-      } else if (canUsePicker("showSaveFilePicker")) {
-        const started = performance.now();
-        try {
-          const handle = await window.showSaveFilePicker({
-            suggestedName: filename,
-            types: [{ description: "标注项目", accept: { "application/json": [".json"] } }],
-          });
-          const writable = await handle.createWritable();
-          await writable.write(text);
-          await writable.close();
-          state.projectHandle = handle;
-          state.projectName = handle.name;
-          wroteFile = true;
-        } catch (err) {
-          if (err && err.name === "AbortError" && performance.now() - started > 500) {
-            setStatus("已取消保存");
-            return false;
-          }
-          downloadBlob(new Blob([text], { type: "application/json" }), filename);
+    const reuse = state.projectHandle
+      && state.projectHandle.createWritable
+      && canUsePicker("showSaveFilePicker")
+      && /\.annot$/i.test(state.projectName)
+      && !/\.json$/i.test(state.projectName)
+      ? state.projectHandle
+      : null;
+    let handle = reuse;
+    if (!handle && canUsePicker("showSaveFilePicker")) {
+      const started = performance.now();
+      try {
+        handle = await window.showSaveFilePicker({
+          suggestedName: filename,
+          types: [{ description: "标注项目", accept: { "application/octet-stream": [".annot"] } }],
+        });
+      } catch (err) {
+        if (err && err.name === "AbortError" && performance.now() - started > 500) {
+          setStatus("已取消保存");
+          return false;
         }
+        handle = null;
+      }
+    }
+    let blob;
+    try { blob = await projectArchive(); } catch (err) { setStatus("保存失败"); return false; }
+    let wroteFile = false;
+    try {
+      if (handle && handle.createWritable) {
+        const writable = await handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        state.projectHandle = handle;
+        state.projectName = handle.name || filename;
+        wroteFile = true;
+      } else {
+        downloadBlob(blob, filename);
+        state.projectName = filename;
       }
       try { await persistSnapshot(); } catch (err) { /* the file download still counts */ }
       rememberSaved();
       const summary = state.layers.length + " 个图层，" + state.shapes.length + " 个图元";
-      setStatus((wroteFile ? "已保存 " : "已下载 ") + filename + "（" + summary + "）" + imagePathNote());
+      const packed = state.layers.filter((layer) => images.has(layer.id)).length;
+      setStatus((wroteFile ? "已保存 " : "已下载 ") + (state.projectName || filename) + "（" + summary + "，" + packed + " 张图片已打包）");
       if (!wroteFile) {
         await openModal({
           title: "已保存",
-          message: "已下载 " + filename + "（" + summary + "）。请到浏览器的下载栏查看。这次内容也留在当前浏览器里，刷新页面会自动恢复。",
+          message: "已下载 " + filename + "（" + summary + "）。图片和图元都在这个文件里。请到浏览器的下载栏查看。刷新页面也会自动恢复。",
           buttons: [{ id: "ok", label: "好", primary: true }],
         });
       }
@@ -2581,6 +2858,75 @@
     } catch (err) {
       setStatus("保存失败");
       return false;
+    }
+  }
+
+  async function emfBytes() {
+    const pictures = [];
+    for (const layer of state.layers) {
+      const stored = images.get(layer.id);
+      if (!stored || !stored.image || !stored.image.naturalWidth || !(layer.width > 0) || !(layer.height > 0)) continue;
+      const board = document.createElement("canvas");
+      board.width = stored.image.naturalWidth;
+      board.height = stored.image.naturalHeight;
+      const ctx = board.getContext("2d", { willReadFrequently: true });
+      ctx.drawImage(stored.image, 0, 0);
+      const pixels = ctx.getImageData(0, 0, board.width, board.height);
+      pictures.push({
+        x: layer.x,
+        y: layer.y,
+        width: layer.width,
+        height: layer.height,
+        pixelWidth: board.width,
+        pixelHeight: board.height,
+        rgba: pixels.data,
+      });
+    }
+    return G.buildEmf(state.shapes, pictures);
+  }
+
+  async function copyEmfToVisio() {
+    const bytes = await emfBytes();
+    if (!bytes) {
+      setStatus("没有可复制的图片或图元");
+      return;
+    }
+    try {
+      const response = await fetch("/api/copy-emf", { method: "POST", body: bytes });
+      if (!response.ok) throw new Error(await response.text());
+      setStatus("已复制。在 Visio 中粘贴后取消组合，图片和图元会分开");
+    } catch (err) {
+      setStatus("复制失败。请关掉旧窗口，用「打开工具.bat」重新打开后再试");
+    }
+  }
+
+  async function exportEmf() {
+    const bytes = await emfBytes();
+    if (!bytes) {
+      await openModal({
+        title: "无法导出",
+        message: "当前没有可导出的图片或图元。",
+        buttons: [{ id: "ok", label: "确定", primary: true }],
+      });
+      return;
+    }
+    const name = exportStem() + ".emf";
+    try {
+      if (canUsePicker("showSaveFilePicker")) {
+        const handle = await window.showSaveFilePicker({
+          suggestedName: name,
+          types: [{ description: "Enhanced Metafile", accept: { "application/octet-stream": [".emf"] } }],
+        });
+        const writable = await handle.createWritable();
+        await writable.write(bytes);
+        await writable.close();
+      } else {
+        downloadBlob(new Blob([bytes], { type: "image/emf" }), name);
+      }
+      setStatus("已导出 " + name + "。在 Visio 中插入后取消组合，图片和图元会分开");
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+      setStatus("导出 EMF 失败");
     }
   }
 
@@ -2611,7 +2957,7 @@
           return true;
         }, action: async (values, error) => {
           const dpi = Number(values.dpi);
-          const name = suggestProjectName().replace(/\.annot\.json$/i, "").replace(/\.json$/i, "") + ".png";
+          const name = exportStem() + ".png";
           try {
             const bytes = await renderPng(size, dpi);
             if (canUsePicker("showSaveFilePicker")) {

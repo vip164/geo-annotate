@@ -201,6 +201,9 @@ test("project json keeps paths and geometry but not image pixels", () => {
   assert.equal(parsed.layers[0].isBackground, true);
   assert.equal(parsed.layers[0].path, "C:/plates/section.png");
   assert.equal(parsed.layers[1].keepAspect, false);
+  assert.equal(parsed.layers[0].locked, false);
+  raw.layers[0].locked = true;
+  assert.equal(G.parseProject(raw).layers[0].locked, true);
   assert.equal(parsed.shapes[0].type, "line");
   assert.equal(parsed.shapes[1].type, "ellipse");
   assert.equal(parsed.shapes[1].rx, 4);
@@ -352,3 +355,76 @@ function walk(bytes) {
   }
   return chunks;
 }
+
+test("rectangle is a stroke, and shift makes a square from the dragged corner", () => {
+  const square = G.rectangleFromCorners(0, 0, 3, 10, true);
+  assert.equal(square.w, 10);
+  assert.equal(square.h, 10);
+  const flipped = G.rectangleFromCorners(5, 5, 1, 2, false);
+  assert.deepEqual(flipped, { x: 1, y: 2, w: 4, h: 3 });
+  const rect = { type: "rect", x: 0, y: 0, w: 100, h: 80 };
+  assert.equal(G.hitTestShape([rect], 50, 0, 2).type, "rect");
+  assert.equal(G.hitTestShape([rect], 50, 40, 2), null);
+  const parsed = G.parseProject(G.serializeProject([], [Object.assign({ id: "r" }, rect, G.DEFAULT_STYLE.rect)]));
+  assert.equal(parsed.shapes[0].type, "rect");
+  assert.equal(parsed.shapes[0].w, 100);
+});
+
+test("emf keeps each primitive as its own record so Visio can ungroup it", () => {
+  const bytes = Buffer.from(G.buildEmf([
+    { type: "line", x1: 0, y1: 0, x2: 40, y2: 0, color: "#1d4ed8", lineStyle: "solid", lineWidth: 2 },
+    { type: "line", x1: 0, y1: 10, x2: 10, y2: 20, color: "#1d4ed8", lineStyle: "solid", lineWidth: 2 },
+    { type: "rect", x: 5, y: 5, w: 20, h: 12, color: "#b45309", lineStyle: "solid", lineWidth: 2 },
+    { type: "ellipse", cx: 30, cy: 30, rx: 8, ry: 4, color: "#7c3aed", lineStyle: "solid", lineWidth: 2 },
+    { type: "arc", cx: 0, cy: 0, r: 10, startAngle: 0, endAngle: 90, color: "#16a34a", lineStyle: "solid", lineWidth: 2 },
+  ]));
+  assert.equal(bytes.readUInt32LE(40), 0x464D4520);
+  assert.equal(bytes.readUInt32LE(48), bytes.length);
+  const found = [];
+  let offset = 0;
+  while (offset + 8 <= bytes.length) {
+    const type = bytes.readUInt32LE(offset);
+    const size = bytes.readUInt32LE(offset + 4);
+    assert.ok(size >= 8 && offset + size <= bytes.length);
+    found.push(type);
+    offset += size;
+    if (type === 14) break;
+  }
+  assert.equal(offset, bytes.length);
+  assert.equal(found.filter((type) => type === 4).length, 3);
+  assert.equal(found.filter((type) => type === 54).length, 0);
+  assert.equal(found.filter((type) => type === 95).length, 0);
+  assert.ok(found.includes(38));
+  assert.ok(found.includes(2));
+  const minor = Buffer.from(G.buildEmf([
+    { type: "arc", cx: 0, cy: 0, r: 10, startAngle: 0, endAngle: 270, color: "#16a34a", lineStyle: "solid", lineWidth: 2 },
+  ]));
+  let upward = false;
+  for (let cursor = 0; cursor + 8 <= minor.length;) {
+    const type = minor.readUInt32LE(cursor);
+    const size = minor.readUInt32LE(cursor + 4);
+    if (type === 2) {
+      const startY = minor.readInt32LE(cursor + 32);
+      const controlY = minor.readInt32LE(cursor + 40);
+      upward = controlY < startY;
+    }
+    cursor += size;
+  }
+  assert.equal(upward, true);
+  assert.equal(G.buildEmf([]), null);
+  const withPhoto = Buffer.from(G.buildEmf([], [{
+    x: 0, y: 0, width: 10, height: 8, pixelWidth: 1, pixelHeight: 1, rgba: new Uint8Array([255, 0, 0, 255]),
+  }]));
+  let photo = null;
+  for (let cursor = 0; cursor + 8 <= withPhoto.length;) {
+    const type = withPhoto.readUInt32LE(cursor);
+    const size = withPhoto.readUInt32LE(cursor + 4);
+    if (type === 81) photo = withPhoto.subarray(cursor, cursor + size);
+    cursor += size;
+  }
+  assert.ok(photo);
+  assert.equal(photo.readUInt32LE(8 + 48), 120);
+  assert.equal(photo[8 + 112], 0);
+  assert.equal(photo[8 + 113], 0);
+  assert.equal(photo[8 + 114], 255);
+});

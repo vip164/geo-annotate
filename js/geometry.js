@@ -15,6 +15,7 @@
     line: { color: "#1d4ed8", lineStyle: "solid", lineWidth: 2 },
     arc: { color: "#16a34a", lineStyle: "solid", lineWidth: 2 },
     ellipse: { color: "#7c3aed", lineStyle: "solid", lineWidth: 2 },
+    rect: { color: "#b45309", lineStyle: "solid", lineWidth: 2 },
     intersection: { color: "#dc2626", lineStyle: "solid", lineWidth: 2 },
   };
 
@@ -144,6 +145,12 @@
     if (shape.type === "intersection") {
       const reach = markerMetrics(shape.lineWidth).arm + pad;
       return { x: shape.x - reach, y: shape.y - reach, w: reach * 2, h: reach * 2 };
+    }
+    if (shape.type === "rect") {
+      const w = Number(shape.w);
+      const h = Number(shape.h);
+      if (!(w > 0) || !(h > 0)) return { x: shape.x - pad, y: shape.y - pad, w: pad * 2, h: pad * 2 };
+      return { x: shape.x - pad, y: shape.y - pad, w: w + pad * 2, h: h + pad * 2 };
     }
     if (shape.type === "ellipse") {
       const rx = Number(shape.rx);
@@ -332,6 +339,9 @@
     if (!shape || !rect || !(rect.w > 0) || !(rect.h > 0)) return false;
     if (shape.type === "line") return segmentHitsRect(shape.x1, shape.y1, shape.x2, shape.y2, rect);
     if (shape.type === "intersection") return pointInRect(shape.x, shape.y, rect);
+    if (shape.type === "rect" && shape.w > 0 && shape.h > 0) {
+      return rectEdges(shape).some((edge) => segmentHitsRect(edge.x1, edge.y1, edge.x2, edge.y2, rect));
+    }
     if (shape.type === "ellipse" && shape.rx > 0 && shape.ry > 0) {
       return sampledCurveHitsRect(64, (t) => ({
         x: shape.cx + shape.rx * Math.cos(t * Math.PI * 2),
@@ -362,6 +372,33 @@
   function layerHitsRect(layer, rect) {
     if (!layer || !rect) return false;
     return rectsIntersect(rect, { x: layer.x, y: layer.y, w: layer.width, h: layer.height });
+  }
+
+  function rectEdges(shape) {
+    const right = shape.x + shape.w;
+    const bottom = shape.y + shape.h;
+    return [
+      { type: "line", x1: shape.x, y1: shape.y, x2: right, y2: shape.y },
+      { type: "line", x1: right, y1: shape.y, x2: right, y2: bottom },
+      { type: "line", x1: right, y1: bottom, x2: shape.x, y2: bottom },
+      { type: "line", x1: shape.x, y1: bottom, x2: shape.x, y2: shape.y },
+    ];
+  }
+
+  function rectangleFromCorners(x1, y1, x2, y2, square) {
+    let dx = x2 - x1;
+    let dy = y2 - y1;
+    if (square) {
+      const side = Math.max(Math.abs(dx), Math.abs(dy));
+      dx = (dx < 0 ? -1 : 1) * side;
+      dy = (dy < 0 ? -1 : 1) * side;
+    }
+    return {
+      x: dx < 0 ? x1 + dx : x1,
+      y: dy < 0 ? y1 + dy : y1,
+      w: Math.abs(dx),
+      h: Math.abs(dy),
+    };
   }
 
   function layerEdgeLines(layer) {
@@ -473,6 +510,17 @@
         { x: stop.x, y: stop.y, kind: "endpoint" },
       ];
     }
+    if (shape.type === "rect" && shape.w > 0 && shape.h > 0) {
+      const right = shape.x + shape.w;
+      const bottom = shape.y + shape.h;
+      return [
+        { x: shape.x, y: shape.y, kind: "endpoint" },
+        { x: right, y: shape.y, kind: "endpoint" },
+        { x: right, y: bottom, kind: "endpoint" },
+        { x: shape.x, y: bottom, kind: "endpoint" },
+        { x: shape.x + shape.w / 2, y: shape.y + shape.h / 2, kind: "center" },
+      ];
+    }
     if (shape.type === "ellipse" && shape.rx > 0 && shape.ry > 0) {
       return [
         { x: shape.cx, y: shape.cy, kind: "center" },
@@ -517,6 +565,7 @@
       if (!shape || (ignore && ignore.has(shape.id))) continue;
       list.push(shape);
       keyPoints(shape).forEach((point) => points.push(point));
+      if (shape.type === "rect") rectEdges(shape).forEach((edge) => list.push(edge));
     }
     const lines = list.filter((shape) => shape.type === "line");
     for (let i = 0; i < lines.length; i++) {
@@ -845,6 +894,8 @@
       } else if (shape.type === "intersection") {
         const reach = Math.max(markerMetrics(shape.lineWidth).arm, tolWorld);
         if (Math.hypot(shape.x - x, shape.y - y) <= reach) return shape;
+      } else if (shape.type === "rect" && shape.w > 0 && shape.h > 0) {
+        if (rectEdges(shape).some((edge) => distToSegment(x, y, edge.x1, edge.y1, edge.x2, edge.y2) <= tolWorld)) return shape;
       } else if (shape.type === "ellipse") {
         if (distToEllipse(x, y, shape.cx, shape.cy, shape.rx, shape.ry) <= tolWorld) return shape;
       } else if (shape.type === "arc" && shape.r > 0) {
@@ -868,6 +919,7 @@
     }
     if (shape.type === "arc") return Object.assign({}, shape, { cx: shape.cx + dx, cy: shape.cy + dy });
     if (shape.type === "ellipse") return Object.assign({}, shape, { cx: shape.cx + dx, cy: shape.cy + dy });
+    if (shape.type === "rect") return Object.assign({}, shape, { x: shape.x + dx, y: shape.y + dy });
     if (shape.type === "intersection") return Object.assign({}, shape, { x: shape.x + dx, y: shape.y + dy });
     return Object.assign({}, shape);
   }
@@ -926,6 +978,8 @@
         order: Number.isFinite(Number(raw.order)) ? Number(raw.order) : index,
         isBackground: Boolean(raw.isBackground),
         keepAspect: raw.keepAspect !== false,
+        locked: Boolean(raw.locked),
+        imageFile: raw.imageFile != null ? String(raw.imageFile) : "",
       });
     });
     layers.sort((a, b) => a.order - b.order);
@@ -967,6 +1021,16 @@
           return;
         }
         shapes.push(Object.assign({ id, type: "ellipse", cx, cy, rx, ry }, cleanStyle(raw, DEFAULT_STYLE.ellipse)));
+      } else if (raw.type === "rect") {
+        const x = Number(raw.x);
+        const y = Number(raw.y);
+        const w = Number(raw.w);
+        const h = Number(raw.h);
+        if (![x, y, w, h].every(Number.isFinite) || w <= 0 || h <= 0) {
+          warnings.push("已跳过无效矩形");
+          return;
+        }
+        shapes.push(Object.assign({ id, type: "rect", x, y, w, h }, cleanStyle(raw, DEFAULT_STYLE.rect)));
       } else if (raw.type === "arc") {
         const cx = Number(raw.cx);
         const cy = Number(raw.cy);
@@ -1009,6 +1073,8 @@
         order,
         isBackground: Boolean(layer.isBackground),
         keepAspect: layer.keepAspect !== false,
+        locked: Boolean(layer.locked),
+        imageFile: layer.imageFile || "",
       })),
       shapes: (shapes || []).map((shape) => {
         const style = { color: shape.color, lineStyle: shape.lineStyle, lineWidth: shape.lineWidth };
@@ -1028,6 +1094,9 @@
             ry: shape.ry,
           }, style);
         }
+        if (shape.type === "rect") {
+          return Object.assign({ id: shape.id, type: "rect", x: shape.x, y: shape.y, w: shape.w, h: shape.h }, style);
+        }
         return Object.assign({
           id: shape.id,
           type: "arc",
@@ -1039,6 +1108,238 @@
         }, style);
       }),
     };
+  }
+
+  function emfColor(hex) {
+    const match = /^#?([0-9a-f]{6})$/i.exec(hex || "");
+    if (!match) return 0;
+    const value = parseInt(match[1], 16);
+    return (value & 255) << 16 | (value >> 8 & 255) << 8 | (value >> 16 & 255);
+  }
+
+  function buildEmf(shapes, pictures) {
+    const scale = 100;
+    const items = (shapes || []).filter((shape) => {
+      if (!shape) return false;
+      if (shape.type === "line") return true;
+      if (shape.type === "rect") return shape.w > 0 && shape.h > 0;
+      if (shape.type === "ellipse") return shape.rx > 0 && shape.ry > 0;
+      if (shape.type === "arc") return shape.r > 0 && arcRenderParams(shape.startAngle, shape.endAngle).sweep > 0;
+      return shape.type === "intersection";
+    });
+    const photos = (pictures || []).filter((picture) => {
+      return picture && picture.pixelWidth > 0 && picture.pixelHeight > 0 && picture.width > 0 && picture.height > 0 && picture.rgba;
+    });
+    if (!items.length && !photos.length) return null;
+    const rects = items.map((shape) => shapeBounds(shape)).filter(Boolean);
+    photos.forEach((picture) => rects.push({ x: picture.x, y: picture.y, w: picture.width, h: picture.height }));
+    const box = unionRects(rects);
+    const pad = 2;
+    const originX = box.x - pad;
+    const originY = box.y - pad;
+    const devW = Math.max(1, Math.round((box.w + pad * 2) * scale));
+    const devH = Math.max(1, Math.round((box.h + pad * 2) * scale));
+    const X = (value) => Math.round((value - originX) * scale);
+    const Y = (value) => Math.round((value - originY) * scale);
+    const records = [];
+    const addRecord = (type, words) => {
+      const size = 8 + words.length * 4;
+      const bytes = new Uint8Array(size);
+      const view = new DataView(bytes.buffer);
+      view.setUint32(0, type, true);
+      view.setUint32(4, size, true);
+      words.forEach((word, index) => view.setUint32(8 + index * 4, word >>> 0, true));
+      records.push(bytes);
+    };
+    const addRaw = (type, payload) => {
+      const size = (8 + payload.length + 3) & ~3;
+      const bytes = new Uint8Array(size);
+      const view = new DataView(bytes.buffer);
+      view.setUint32(0, type, true);
+      view.setUint32(4, size, true);
+      bytes.set(payload, 8);
+      records.push(bytes);
+    };
+    const stretchImage = (picture) => {
+      const xDest = X(picture.x);
+      const yDest = Y(picture.y);
+      const cxDest = Math.max(1, X(picture.x + picture.width) - xDest);
+      const cyDest = Math.max(1, Y(picture.y + picture.height) - yDest);
+      const pw = picture.pixelWidth | 0;
+      const ph = picture.pixelHeight | 0;
+      const stride = (pw * 3 + 3) & ~3;
+      const bitsSize = stride * ph;
+      const payload = new Uint8Array(112 + bitsSize);
+      const view = new DataView(payload.buffer);
+      view.setInt32(0, xDest, true);
+      view.setInt32(4, yDest, true);
+      view.setInt32(8, xDest + cxDest - 1, true);
+      view.setInt32(12, yDest + cyDest - 1, true);
+      view.setInt32(16, xDest, true);
+      view.setInt32(20, yDest, true);
+      view.setInt32(24, 0, true);
+      view.setInt32(28, 0, true);
+      view.setInt32(32, pw, true);
+      view.setInt32(36, ph, true);
+      view.setUint32(40, 80, true);
+      view.setUint32(44, 40, true);
+      view.setUint32(48, 120, true);
+      view.setUint32(52, bitsSize, true);
+      view.setUint32(56, 0, true);
+      view.setUint32(60, 0x00CC0020, true);
+      view.setInt32(64, cxDest, true);
+      view.setInt32(68, cyDest, true);
+      view.setUint32(72, 40, true);
+      view.setInt32(76, pw, true);
+      view.setInt32(80, ph, true);
+      view.setUint16(84, 1, true);
+      view.setUint16(86, 24, true);
+      view.setUint32(88, 0, true);
+      view.setUint32(92, bitsSize, true);
+      const rgba = picture.rgba;
+      const bits = payload.subarray(112);
+      for (let y = 0; y < ph; y++) {
+        const src = (ph - 1 - y) * pw * 4;
+        const dst = y * stride;
+        for (let x = 0; x < pw; x++) {
+          bits[dst + x * 3] = rgba[src + x * 4 + 2];
+          bits[dst + x * 3 + 1] = rgba[src + x * 4 + 1];
+          bits[dst + x * 3 + 2] = rgba[src + x * 4];
+        }
+      }
+      addRaw(81, payload);
+    };
+    addRecord(17, [1]);
+    addRecord(10, [0, 0]);
+    addRecord(9, [devW, devH]);
+    addRecord(12, [0, 0]);
+    addRecord(11, [devW, devH]);
+    photos.forEach(stretchImage);
+    let nextHandle = 1;
+    const pens = new Map();
+    const selectPen = (shape) => {
+      const key = [shape.color || "", shape.lineStyle || "", shape.lineWidth || ""].join("|");
+      let handle = pens.get(key);
+      if (!handle) {
+        handle = nextHandle++;
+        const width = Math.max(1, Math.round((Number(shape.lineWidth) || 1) * scale));
+        const style = shape.lineStyle === "dashed" ? 1 : shape.lineStyle === "dashdot" ? 3 : 0;
+        addRecord(38, [handle, style, width, 0, emfColor(shape.color)]);
+        pens.set(key, handle);
+      }
+      addRecord(37, [handle]);
+    };
+    const curvePoints = (shape, worldPoints) => {
+      selectPen(shape);
+      const logical = worldPoints.map((point) => [X(point[0]), Y(point[1])]);
+      let left = Infinity;
+      let top = Infinity;
+      let right = -Infinity;
+      let bottom = -Infinity;
+      logical.forEach(([x, y]) => {
+        left = Math.min(left, x);
+        top = Math.min(top, y);
+        right = Math.max(right, x);
+        bottom = Math.max(bottom, y);
+      });
+      const pad = Math.max(1, Math.round((Number(shape.lineWidth) || 1) * scale));
+      const words = [left - pad, top - pad, right + pad, bottom + pad, logical.length];
+      logical.forEach(([x, y]) => words.push(x, y));
+      return words;
+    };
+    const polyline = (shape, worldPoints) => addRecord(4, curvePoints(shape, worldPoints));
+    const polyBezier = (shape, worldPoints) => addRecord(2, curvePoints(shape, worldPoints));
+    const bezierSpan = (cx, cy, rx, ry, startDeg, sweepDeg) => {
+      const theta = rad(sweepDeg);
+      const kappa = Math.abs(sweepDeg) < 1e-6 ? 0 : (4 / 3) * Math.tan(theta / 4);
+      const at = (deg) => ({
+        x: cx + rx * Math.cos(rad(deg)),
+        y: cy + ry * Math.sin(rad(deg)),
+      });
+      const start = at(startDeg);
+      const end = at(startDeg + sweepDeg);
+      const a0 = rad(startDeg);
+      const a1 = rad(startDeg + sweepDeg);
+      return [
+        start,
+        { x: start.x + kappa * (-rx * Math.sin(a0)), y: start.y + kappa * (ry * Math.cos(a0)) },
+        { x: end.x - kappa * (-rx * Math.sin(a1)), y: end.y - kappa * (ry * Math.cos(a1)) },
+        end,
+      ];
+    };
+    const bezierChain = (cx, cy, rx, ry, startDeg, sweepDeg) => {
+      const points = [];
+      let remain = Math.abs(sweepDeg);
+      const sign = sweepDeg < 0 ? -1 : 1;
+      let cursor = startDeg;
+      while (remain > 1e-6) {
+        const step = Math.min(90, remain);
+        const span = bezierSpan(cx, cy, rx, ry, cursor, sign * step);
+        if (!points.length) points.push([span[0].x, span[0].y]);
+        points.push([span[1].x, span[1].y], [span[2].x, span[2].y], [span[3].x, span[3].y]);
+        cursor += sign * step;
+        remain -= step;
+      }
+      return points;
+    };
+    items.forEach((shape) => {
+      if (shape.type === "line") {
+        polyline(shape, [[shape.x1, shape.y1], [shape.x2, shape.y2]]);
+      } else if (shape.type === "rect") {
+        const right = shape.x + shape.w;
+        const bottom = shape.y + shape.h;
+        polyline(shape, [
+          [shape.x, shape.y], [right, shape.y], [right, bottom], [shape.x, bottom], [shape.x, shape.y],
+        ]);
+      } else if (shape.type === "ellipse") {
+        polyBezier(shape, bezierChain(shape.cx, shape.cy, shape.rx, shape.ry, 0, 360));
+      } else if (shape.type === "arc") {
+        const params = arcRenderParams(shape.startAngle, shape.endAngle);
+        const sweep = params.anticlockwise ? -params.sweep : params.sweep;
+        polyBezier(shape, bezierChain(shape.cx, shape.cy, shape.r, shape.r, params.start, sweep));
+      } else if (shape.type === "intersection") {
+        const marker = markerMetrics(shape.lineWidth);
+        polyBezier(shape, bezierChain(shape.x, shape.y, marker.radius, marker.radius, 0, 360));
+        polyline(shape, [[shape.x - marker.arm, shape.y], [shape.x + marker.arm, shape.y]]);
+        polyline(shape, [[shape.x, shape.y - marker.arm], [shape.x, shape.y + marker.arm]]);
+      }
+    });
+    addRecord(14, [0, 0, 20]);
+    const headerSize = 88;
+    const body = records.reduce((sum, record) => sum + record.length, 0);
+    const total = headerSize + body;
+    const frameW = Math.max(1, Math.round(devW / scale * 2540 / 96));
+    const frameH = Math.max(1, Math.round(devH / scale * 2540 / 96));
+    const header = new Uint8Array(headerSize);
+    const view = new DataView(header.buffer);
+    view.setUint32(0, 1, true);
+    view.setUint32(4, headerSize, true);
+    view.setInt32(8, 0, true);
+    view.setInt32(12, 0, true);
+    view.setInt32(16, devW - 1, true);
+    view.setInt32(20, devH - 1, true);
+    view.setInt32(24, 0, true);
+    view.setInt32(28, 0, true);
+    view.setInt32(32, frameW, true);
+    view.setInt32(36, frameH, true);
+    view.setUint32(40, 0x464D4520, true);
+    view.setUint32(44, 0x00010000, true);
+    view.setUint32(48, total, true);
+    view.setUint32(52, records.length + 1, true);
+    view.setUint16(56, nextHandle, true);
+    view.setUint16(58, 0, true);
+    view.setUint32(72, devW, true);
+    view.setUint32(76, devH, true);
+    view.setUint32(80, Math.max(1, Math.round(devW / scale * 25.4 / 96)), true);
+    view.setUint32(84, Math.max(1, Math.round(devH / scale * 25.4 / 96)), true);
+    const file = new Uint8Array(total);
+    file.set(header, 0);
+    let offset = headerSize;
+    records.forEach((record) => {
+      file.set(record, offset);
+      offset += record.length;
+    });
+    return file;
   }
 
   function exportPixelSize(bounds) {
@@ -1198,6 +1499,9 @@
     shapeHitsRect,
     layerHitsRect,
     layerEdgeLines,
+    rectEdges,
+    rectangleFromCorners,
+    buildEmf,
     snapPoint,
     snapAlongAxis,
     snapArcRadius,

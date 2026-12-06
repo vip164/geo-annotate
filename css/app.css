@@ -93,6 +93,22 @@ button.danger:hover:not(:disabled) { color: var(--danger); border-color: #e4b4ae
 
 .group + .group { padding-left: 8px; border-left: 1px solid var(--line); }
 
+button.icon-button {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink);
+}
+
+button.icon-button svg { width: 16px; height: 16px; display: block; }
+
+button.icon-button[aria-pressed="true"] { color: var(--blue); }
+
+button.icon-button.danger:hover:not(:disabled) { color: var(--danger); }
+
 .zoom-label {
   min-width: 52px;
   text-align: right;
@@ -146,14 +162,34 @@ button.danger:hover:not(:disabled) { color: var(--danger); border-color: #e4b4ae
 
 .layer-item {
   display: flex;
-  gap: 8px;
+  gap: 2px;
   align-items: center;
   width: 100%;
-  text-align: left;
-  padding: 6px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--white);
 }
 
 .layer-item.selected { border-color: var(--blue); background: var(--blue-soft); }
+
+.layer-item.locked { color: var(--muted); }
+
+.layer-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  border: 0;
+  background: transparent;
+  padding: 2px 4px;
+  text-align: left;
+}
+
+.layer-main:hover { background: transparent; }
+
+.layer-lock { flex: none; }
 
 .thumb {
   width: 36px;
@@ -220,7 +256,7 @@ button.danger:hover:not(:disabled) { color: var(--danger); border-color: #e4b4ae
   height: 40px;
 }
 
-.tool-palette button span { font-size: 12px; line-height: 1.2; }
+.tool-palette button span { font-size: 12px; line-height: 1.2; white-space: nowrap; }
 
 .snap-toggle {
   display: flex;
