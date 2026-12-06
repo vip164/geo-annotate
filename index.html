@@ -119,6 +119,13 @@
             </svg>
             <span>矩形（R）</span>
           </button>
+          <button type="button" id="toolMeasure" data-tool="measure" title="测量 (M)">
+            <svg viewBox="0 0 72 40" aria-hidden="true">
+              <rect x="8" y="12" width="56" height="16" rx="1.5" fill="none" stroke="#0f766e" stroke-width="1.8"></rect>
+              <path d="M16 12 v6 M24 12 v9 M32 12 v6 M40 12 v9 M48 12 v6 M56 12 v9" fill="none" stroke="#0f766e" stroke-width="1.4"></path>
+            </svg>
+            <span>测量（M）</span>
+          </button>
         </div>
         <label class="snap-toggle" title="绘制和拖动时吸附端点、直线和切点">
           <input type="checkbox" id="snapEnabled" checked>
@@ -149,12 +156,24 @@
           </label>
           <label>线宽<input type="number" id="styleWidth" min="1" max="20" step="1" value="2"></label>
         </div>
-        <button type="button" id="applyStyle">应用样式</button>
       </fieldset>
       <fieldset id="geomFieldset" disabled>
         <legend>几何</legend>
         <div id="geomFields"></div>
         <button type="button" id="applyGeom">应用几何</button>
+      </fieldset>
+      <fieldset id="measureBox" hidden>
+        <legend>测量</legend>
+        <div class="loupe-frame">
+          <canvas id="measureLoupe" width="240" height="168"></canvas>
+        </div>
+        <p id="measureCoord" class="measure-coord">—</p>
+        <p id="measureReadout" class="measure-readout">点第一个点</p>
+        <div class="measure-history-head">
+          <p class="muted measure-history-label">历史测量</p>
+          <button type="button" id="clearMeasureHistory">清除</button>
+        </div>
+        <div id="measureHistory" class="measure-history"></div>
       </fieldset>
     </aside>
   </div>

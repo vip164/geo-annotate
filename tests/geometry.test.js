@@ -262,6 +262,10 @@ test("snap catches an endpoint, a line, and a crossing within 10 screen pixels",
   assert.equal(crossing.kind, "intersection");
   assert.equal(crossing.x, 40);
   assert.equal(crossing.y, 0);
+  const nearerLine = G.snapPoint(shapes, 36, 4, 1);
+  assert.equal(nearerLine.kind, "intersection");
+  assert.equal(nearerLine.x, 40);
+  assert.equal(nearerLine.y, 0);
   assert.equal(G.snapPoint(shapes, 70, 12, 1), null);
   const along = G.snapAlongAxis(shapes, 0, 10, 42, 10, 1);
   assert.equal(along.x, 40);

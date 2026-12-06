@@ -482,12 +482,19 @@
     return 8;
   }
 
+  function preferSnap(best, next) {
+    if (!best) return next;
+    const nextIsIntersection = next.kind === "intersection";
+    const bestIsIntersection = best.kind === "intersection";
+    if (nextIsIntersection !== bestIsIntersection) return nextIsIntersection ? next : best;
+    if (next.distance < best.distance - 1e-6) return next;
+    if (Math.abs(next.distance - best.distance) <= 1e-6 && snapRank(next.kind) < snapRank(best.kind)) return next;
+    return best;
+  }
+
   function offerSnap(best, x, y, kind, distance) {
     if (!Number.isFinite(distance)) return best;
-    if (!best || distance < best.distance - 1e-6 || (Math.abs(distance - best.distance) <= 1e-6 && snapRank(kind) < snapRank(best.kind))) {
-      return { x, y, kind, distance };
-    }
-    return best;
+    return preferSnap(best, { x, y, kind, distance });
   }
 
   function keyPoints(shape) {
@@ -853,9 +860,7 @@
     const offer = (dx, dy, kind, x, y) => {
       const distance = Math.hypot(dx, dy);
       if (distance > tol + 1e-9) return;
-      if (!best || distance < best.distance - 1e-6 || (Math.abs(distance - best.distance) <= 1e-6 && snapRank(kind) < snapRank(best.kind))) {
-        best = { dx, dy, distance, kind, x, y };
-      }
+      best = preferSnap(best, { dx, dy, distance, kind, x, y });
     };
     points.forEach((point) => {
       bag.points.forEach((target) => offer(target.x - point.x, target.y - point.y, target.kind, target.x, target.y));

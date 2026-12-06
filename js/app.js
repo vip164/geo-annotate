@@ -2,7 +2,8 @@
   "use strict";
 
   const G = window.WeldGeom;
-  const TOOL_NAMES = { select: "选择", line: "直线", ellipse: "椭圆", arc: "圆弧", rect: "矩形" };
+  const TOOL_NAMES = { select: "选择", line: "直线", ellipse: "椭圆", arc: "圆弧", rect: "矩形", measure: "测量" };
+  const MEASURE_MAG = 5;
   const SNAP_LABELS = {
     endpoint: "端点", midpoint: "中点", intersection: "交点", center: "圆心",
     line: "直线", arc: "圆弧", ellipse: "椭圆", tangent: "切点",
@@ -30,6 +31,8 @@
     snapPreview: null,
     previewPoint: null,
     previewEnd: null,
+    measure: null,
+    measureCursor: null,
     interaction: null,
     projectHandle: null,
     projectName: "未命名.annot",
@@ -39,6 +42,8 @@
     snapEnabled: true,
   };
   const images = new Map();
+  const measureHistory = [];
+  let measureSeq = 0;
   let history = [];
   let historyIndex = -1;
   let savedHistoryIndex = -1;
@@ -99,6 +104,8 @@
     $("toolEllipse").addEventListener("click", () => setTool("ellipse"));
     $("toolArc").addEventListener("click", () => setTool("arc"));
     $("toolRect").addEventListener("click", () => setTool("rect"));
+    $("toolMeasure").addEventListener("click", () => setTool("measure"));
+    $("clearMeasureHistory").addEventListener("click", clearMeasureHistory);
     $("exportEmf").addEventListener("click", exportEmf);
     $("copyVisio").addEventListener("click", copyEmfToVisio);
     $("zoomIn").addEventListener("click", () => zoomBy(1.1));
@@ -120,14 +127,14 @@
       const index = selectedLayerIndex();
       if (index >= 0) deleteLayer(state.layers[index].id);
     });
-    $("applyStyle").addEventListener("click", applyStyle);
     $("applyGeom").addEventListener("click", applyGeometry);
-    $("styleWidth").addEventListener("keydown", (event) => {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        applyStyle();
-      }
-    });
+    const applyStyleFromInput = () => {
+      if ($("styleFieldset").disabled) return;
+      applyStyle();
+    };
+    $("styleColor").addEventListener("change", applyStyleFromInput);
+    $("styleLine").addEventListener("change", applyStyleFromInput);
+    $("styleWidth").addEventListener("change", applyStyleFromInput);
     scroller.addEventListener("scroll", () => requestRender());
     scroller.addEventListener("wheel", onWheel, { passive: false });
   }
@@ -188,12 +195,17 @@
         nudgeSelection(event.key, event.shiftKey ? 10 : 1, event.repeat);
         return;
       }
+      if (event.key === "Shift") refreshMeasureShift(true);
       if (event.shiftKey) return;
       if (lower === "v") setTool("select");
       else if (lower === "l") setTool("line");
       else if (lower === "e") setTool("ellipse");
       else if (lower === "a") setTool("arc");
       else if (lower === "r") setTool("rect");
+      else if (lower === "m") setTool("measure");
+    });
+    window.addEventListener("keyup", (event) => {
+      if (event.key === "Shift") refreshMeasureShift(false);
     });
   }
 
@@ -363,8 +375,10 @@
 
   function rememberSaved() {
     if (historyIndex < 0) pushHistory();
+    if (history[historyIndex]) history[historyIndex].projectName = state.projectName;
     savedHistoryIndex = historyIndex;
     state.dirty = false;
+    updateChrome();
   }
 
   function setStatus(text) {
@@ -488,6 +502,7 @@
     if (state.tool === "line") return "按下拖动、松开生成。靠近端点、中点或其他线会吸附。Shift 锁定水平或竖直。短于 1 像素不生成。";
     if (state.tool === "ellipse") return "按下定圆心，拖到外接矩形一角后松开。靠近直线会贴边。Shift 画正圆。过小不生成。";
     if (state.tool === "rect") return "从一角拖到对角后松开。Shift 画正方形。宽或高小于 1 像素不生成。";
+    if (state.tool === "measure") return "依次点两个点，得到像素距离。Shift 把第二点锁在水平或竖直方向。Esc 取消。";
     if (state.draft && state.draft.type === "arc" && state.draft.step >= 2) {
       return "第 3 下只取终点方位角，半径不变。终点靠近直线或圆弧时会吸到交点。只生成劣弧。";
     }
@@ -500,14 +515,17 @@
   function updateChrome() {
     $("statusTool").textContent = "工具：" + TOOL_NAMES[state.tool];
     $("statusHint").textContent = currentHint();
-    $("projectLabel").textContent = state.projectName + (state.dirty ? " · 未保存" : "");
-    document.title = (state.dirty ? "● " : "") + "焊接示意图标注";
+    const projectLabel = $("projectLabel");
+    projectLabel.textContent = state.projectName + (state.dirty ? " · 未保存" : "");
+    projectLabel.classList.toggle("unsaved", state.dirty);
+    document.title = (state.dirty ? "● " : "") + state.projectName;
     document.querySelectorAll("[data-tool]").forEach((button) => {
       const on = button.dataset.tool === state.tool;
       button.classList.toggle("active", on);
       button.setAttribute("aria-pressed", on ? "true" : "false");
     });
     $("zoomLabel").textContent = Math.round(state.zoom * 100) + "%";
+    $("measureBox").hidden = state.tool !== "measure";
     updateActionButtons();
   }
 
@@ -675,8 +693,10 @@
       drawShape(ctx, shape);
     });
     drawDraft(ctx);
+    drawMeasure(ctx);
     ctx.restore();
     drawScreenChrome(ctx);
+    drawLoupe();
   }
 
   function haloColor(shape) {
@@ -843,6 +863,207 @@
       ctx.stroke();
       ctx.restore();
     }
+  }
+
+  function strokeMeasureLine(ctx, a, b, color, dashed) {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = 1.25 / state.zoom;
+    ctx.setLineDash(dashed ? [5 / state.zoom, 4 / state.zoom] : []);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawMeasure(ctx) {
+    if (state.tool !== "measure") return;
+    const activeId = state.measure && state.measure.historyId;
+    measureHistory.forEach((item) => {
+      if (item.id === activeId) return;
+      strokeMeasureLine(ctx, item.a, item.b, "rgba(15, 118, 110, 0.55)", false);
+      ctx.save();
+      ctx.fillStyle = "#0f766e";
+      ctx.font = (13 / state.zoom) + "px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(item.length.toFixed(2) + " px", (item.a.x + item.b.x) / 2, (item.a.y + item.b.y) / 2 - 6 / state.zoom);
+      ctx.restore();
+    });
+    if (!state.measure) return;
+    const a = state.measure.a;
+    const b = state.measure.b || state.measureCursor;
+    if (!a || !b) return;
+    const length = G.lineLength(a.x, a.y, b.x, b.y);
+    ctx.save();
+    strokeMeasureLine(ctx, a, b, "#111111", !state.measure.b);
+    ctx.strokeStyle = "#111111";
+    ctx.fillStyle = "#111111";
+    ctx.lineWidth = 1.25 / state.zoom;
+    ctx.setLineDash([]);
+    const mark = 4 / state.zoom;
+    [a, b].forEach((point) => {
+      ctx.beginPath();
+      ctx.moveTo(point.x - mark, point.y);
+      ctx.lineTo(point.x + mark, point.y);
+      ctx.moveTo(point.x, point.y - mark);
+      ctx.lineTo(point.x, point.y + mark);
+      ctx.stroke();
+    });
+    ctx.font = (13 / state.zoom) + "px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    ctx.fillText(length.toFixed(2) + " px", (a.x + b.x) / 2, (a.y + b.y) / 2 - 6 / state.zoom);
+    ctx.restore();
+  }
+
+  function drawLoupe() {
+    const loupe = $("measureLoupe");
+    const coord = $("measureCoord");
+    if (!loupe || state.tool !== "measure") return;
+    const cssW = loupe.clientWidth || 240;
+    const cssH = Math.round(cssW * 168 / 240);
+    const dpr = window.devicePixelRatio || 1;
+    const bitmapW = Math.max(1, Math.round(cssW * dpr));
+    const bitmapH = Math.max(1, Math.round(cssH * dpr));
+    if (loupe.width !== bitmapW || loupe.height !== bitmapH) {
+      loupe.width = bitmapW;
+      loupe.height = bitmapH;
+    }
+    const ctx = loupe.getContext("2d");
+    const world = state.measureCursor;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssW, cssH);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, cssW, cssH);
+    if (world) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, cssW, cssH);
+      ctx.clip();
+      ctx.translate(cssW / 2, cssH / 2);
+      ctx.scale(MEASURE_MAG, MEASURE_MAG);
+      ctx.translate(-world.x, -world.y);
+      ctx.imageSmoothingEnabled = false;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(state.bounds.x, state.bounds.y, state.bounds.w, state.bounds.h);
+      state.layers.forEach((layer) => drawLayer(ctx, layer));
+      state.shapes.forEach((shape) => drawShape(ctx, shape));
+      ctx.restore();
+      coord.textContent = "[" + world.x.toExponential(4) + ", " + world.y.toExponential(4) + "]";
+    }
+    ctx.strokeStyle = "rgba(20, 20, 20, 0.85)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(cssW / 2, 0);
+    ctx.lineTo(cssW / 2, cssH);
+    ctx.moveTo(0, cssH / 2);
+    ctx.lineTo(cssW, cssH / 2);
+    ctx.stroke();
+  }
+
+  function updateMeasureReadout() {
+    const readout = $("measureReadout");
+    if (!readout) return;
+    if (!state.measure) {
+      readout.textContent = "点第一个点";
+      return;
+    }
+    const end = state.measure.b || state.measureCursor;
+    if (!end) {
+      readout.textContent = "点第二个点";
+      return;
+    }
+    readout.textContent = "像素长 " + G.lineLength(state.measure.a.x, state.measure.a.y, end.x, end.y).toFixed(2);
+  }
+
+  function renderMeasureHistory() {
+    const list = $("measureHistory");
+    if (!list) return;
+    list.replaceChildren();
+    if (!measureHistory.length) {
+      const empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = "还没有测量";
+      list.appendChild(empty);
+      return;
+    }
+    orderedMeasureHistory().forEach((item) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = item.seq + ". " + item.length.toFixed(2) + " px";
+      if (state.measure && state.measure.historyId === item.id) button.classList.add("active");
+      button.addEventListener("click", () => {
+        state.measure = { a: { x: item.a.x, y: item.a.y }, b: { x: item.b.x, y: item.b.y }, historyId: item.id };
+        renderMeasureHistory();
+        updateMeasureReadout();
+        setStatus("查看历史测量 " + item.length.toFixed(2) + " px");
+        requestRender();
+      });
+      list.appendChild(button);
+    });
+  }
+
+  function orderedMeasureHistory() {
+    return measureHistory.slice().sort((a, b) => a.seq - b.seq);
+  }
+
+  function measurePoint(pos, shift) {
+    state.measureRaw = { x: pos.world.x, y: pos.world.y };
+    const anchor = shift && state.measure && state.measure.a && !state.measure.b ? state.measure.a : null;
+    if (anchor) {
+      const locked = G.lockAxis(anchor.x, anchor.y, pos.world.x, pos.world.y);
+      const hit = snapAlongAxis(snapGuides(), anchor.x, anchor.y, locked.x, locked.y, state.zoom);
+      showSnap(hit);
+      return hit ? { x: hit.x, y: hit.y } : { x: locked.x, y: locked.y };
+    }
+    const snap = snapPoint(snapGuides(), pos.world.x, pos.world.y, state.zoom);
+    showSnap(snap);
+    return snap ? { x: snap.x, y: snap.y } : { x: pos.world.x, y: pos.world.y };
+  }
+
+  function refreshMeasureShift(shift) {
+    if (state.tool !== "measure" || !state.measureRaw) return;
+    state.measureCursor = measurePoint({ world: state.measureRaw }, shift);
+    updateMeasureReadout();
+    requestRender();
+  }
+
+  function clearMeasureHistory() {
+    measureHistory.length = 0;
+    if (state.measure && state.measure.historyId) state.measure = null;
+    renderMeasureHistory();
+    updateMeasureReadout();
+    setStatus("已清除历史测量");
+    requestRender();
+  }
+
+  function handleMeasureClick(pos, shift) {
+    const point = measurePoint(pos, shift);
+    state.measureCursor = point;
+    if (!state.measure || state.measure.b) {
+      state.measure = { a: point, b: null };
+      setStatus("已取第一点，再点第二点");
+    } else {
+      state.measure.b = point;
+      const length = G.lineLength(state.measure.a.x, state.measure.a.y, point.x, point.y);
+      const record = {
+        id: uid("msr"),
+        seq: ++measureSeq,
+        a: { x: state.measure.a.x, y: state.measure.a.y },
+        b: { x: point.x, y: point.y },
+        length,
+      };
+      measureHistory.unshift(record);
+      if (measureHistory.length > 30) measureHistory.pop();
+      state.measure.historyId = record.id;
+      renderMeasureHistory();
+      setStatus("像素长 " + length.toFixed(2));
+    }
+    updateMeasureReadout();
+    requestRender();
   }
 
   function screenPoint(x, y) {
@@ -1053,6 +1274,7 @@
       return;
     }
     if (state.tool === "arc") { handleArcClick(pos); return; }
+    if (state.tool === "measure") { handleMeasureClick(pos, event.shiftKey); return; }
     handleSelectDown(event, pos);
   }
 
@@ -1151,6 +1373,13 @@
       return;
     }
     if (isScrollbar(event)) return;
+    if (state.tool === "measure") {
+      state.measureCursor = measurePoint(pos, event.shiftKey);
+      updateMeasureReadout();
+      updateCursor(pos);
+      requestRender();
+      return;
+    }
     updateHover(pos.world);
     updateArcPreview(pos);
     updateCursor(pos);
@@ -1775,6 +2004,14 @@
       requestRender();
       return;
     }
+    if (state.tool === "measure" && state.measure) {
+      state.measure = null;
+      state.snapPreview = null;
+      updateMeasureReadout();
+      setStatus("已取消测量");
+      requestRender();
+      return;
+    }
     if (state.ixFirstId) {
       state.ixFirstId = null;
       setStatus("已取消第一条直线");
@@ -1800,7 +2037,10 @@
     state.previewEnd = null;
     state.snapPreview = null;
     state.ixFirstId = null;
+    state.measure = null;
     state.tool = tool;
+    updateMeasureReadout();
+    renderMeasureHistory();
     syncBounds(anchorPoint());
     updateChrome();
     if (busy) setStatus("已取消当前操作");
@@ -2055,14 +2295,14 @@
       note.className = "muted";
       note.textContent = items && items.length
         ? "已选 " + items.length + " 个。可以一起移动、复制或删除；图元还可以统一改样式。几何只编辑单个对象。"
-        : "选择直线、椭圆、圆弧或图片后，在这里修改。样式和几何都要点对应按钮后才生效。";
+        : "选择直线、椭圆、圆弧或图片后，在这里修改。样式改完自动生效，几何要点「应用几何」。";
       fields.appendChild(note);
       return;
     }
     const specs = sel.kind === "layer"
       ? [["x", "X"], ["y", "Y"], ["width", "宽度"], ["height", "高度"]]
       : sel.obj.type === "line"
-        ? [["x1", "X1"], ["y1", "Y1"], ["x2", "X2"], ["y2", "Y2"]]
+        ? [["x1", "X1"], ["y1", "Y1"], ["x2", "X2"], ["y2", "Y2"], ["length", "长度"]]
         : sel.obj.type === "arc"
           ? [["cx", "圆心 X"], ["cy", "圆心 Y"], ["r", "半径"], ["startAngle", "起始角 °"], ["endAngle", "终点角 °"]]
           : sel.obj.type === "ellipse"
@@ -2079,7 +2319,9 @@
       input.type = "number";
       input.step = "any";
       input.dataset.key = name;
-      input.value = formatNum(sel.obj[name]);
+      input.value = name === "length"
+        ? formatNum(G.lineLength(sel.obj.x1, sel.obj.y1, sel.obj.x2, sel.obj.y2))
+        : formatNum(sel.obj[name]);
       input.addEventListener("keydown", (event) => {
         if (event.key === "Enter") {
           event.preventDefault();
@@ -2129,6 +2371,10 @@
     const active = document.activeElement;
     $("geomFields").querySelectorAll("input[data-key]").forEach((input) => {
       if (input === active) return;
+      if (input.dataset.key === "length") {
+        input.value = formatNum(G.lineLength(sel.obj.x1, sel.obj.y1, sel.obj.x2, sel.obj.y2));
+        return;
+      }
       input.value = formatNum(sel.obj[input.dataset.key]);
     });
     if (sel.obj.type === "arc") updateArcInfo(sel.obj);
@@ -2174,10 +2420,7 @@
       shape.lineWidth = width;
       changed = true;
     });
-    if (!changed) {
-      setStatus("样式未改变");
-      return;
-    }
+    if (!changed) return;
     commitChange();
     syncBounds(anchorPoint());
     setStatus(items.length > 1 ? "已应用样式到 " + items.length + " 个图元" : "已应用样式");
@@ -2204,7 +2447,25 @@
       sel.obj.width = next.w;
       sel.obj.height = next.h;
     } else if (sel.obj.type === "line") {
-      Object.assign(sel.obj, values);
+      if (!(values.length >= 0)) { setStatus("长度不能为负"); return; }
+      const dx = values.x2 - values.x1;
+      const dy = values.y2 - values.y1;
+      const current = Math.hypot(dx, dy);
+      const endpointsSame = ["x1", "y1", "x2", "y2"].every((key) => Math.abs(values[key] - sel.obj[key]) < 1e-9);
+      if (endpointsSame && Math.abs(values.length - current) > 1e-6) {
+        if (current < 1e-9) {
+          values.x2 = values.x1 + values.length;
+          values.y2 = values.y1;
+        } else {
+          const scale = values.length / current;
+          values.x2 = values.x1 + dx * scale;
+          values.y2 = values.y1 + dy * scale;
+        }
+      }
+      sel.obj.x1 = values.x1;
+      sel.obj.y1 = values.y1;
+      sel.obj.x2 = values.x2;
+      sel.obj.y2 = values.y2;
     } else if (sel.obj.type === "rect") {
       if (!(values.w > 0) || !(values.h > 0)) { setStatus("宽和高都需大于 0"); return; }
       sel.obj.x = values.x;
