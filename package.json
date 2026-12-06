@@ -1,0 +1,8 @@
+{
+  "name": "weld-annot",
+  "private": true,
+  "description": "在焊接截面照片和轮廓图上绘制直线、交点和劣弧的示意图工具",
+  "scripts": {
+    "test": "node --test tests"
+  }
+}

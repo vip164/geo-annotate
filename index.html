@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>焊接示意图标注</title>
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <header class="toolbar" id="toolbar">
+    <div class="brand">
+      <strong>焊接示意图</strong>
+      <span>截面与轮廓</span>
+    </div>
+    <div class="group">
+      <button type="button" id="importImage" title="导入一张或多张图片">导入图片</button>
+      <button type="button" id="openProject" title="打开项目 (Ctrl+O)">打开</button>
+      <button type="button" id="saveProject" title="保存项目 (Ctrl+S)">保存</button>
+      <button type="button" id="exportPng" title="导出白底 PNG (Ctrl+E)">导出 PNG</button>
+    </div>
+    <div class="group">
+      <button type="button" id="zoomIn" title="放大 (+)">放大</button>
+      <button type="button" id="zoomOut" title="缩小 (-)">缩小</button>
+      <button type="button" id="zoomFit" title="按全部内容适应窗口">适应窗口</button>
+      <button type="button" id="zoomActual" title="100% 并滚到左上角 (0)">100%</button>
+      <span class="zoom-label" id="zoomLabel">100%</span>
+    </div>
+    <div class="group">
+      <button type="button" id="undoChange" title="撤销 (Ctrl+Z)" disabled>撤销</button>
+      <button type="button" id="redoChange" title="重做 (Ctrl+Y)" disabled>重做</button>
+      <button type="button" id="copyShape" title="复制所选，偏移 20, 20">复制</button>
+      <button type="button" id="deleteSel" class="danger" title="删除所选 (Delete)">删除</button>
+      <button type="button" id="clearAll" class="danger" title="清空全部图层和图元">清空全部</button>
+    </div>
+    <span class="project-name" id="projectLabel">未命名.annot.json</span>
+  </header>
+
+  <div class="workspace">
+    <aside class="layers" id="layerPanel">
+      <div class="panel-head">
+        <h2>图层</h2>
+        <span class="muted">上为顶层</span>
+      </div>
+      <div class="layer-list" id="layerList"></div>
+      <div class="layer-actions">
+        <button type="button" id="layerUp">上移</button>
+        <button type="button" id="layerDown">下移</button>
+        <button type="button" id="layerTop">置顶</button>
+        <button type="button" id="layerBottom">置底</button>
+        <button type="button" id="layerBackground">设为背景</button>
+        <button type="button" id="layerReplace">更换图片</button>
+        <button type="button" id="layerDelete" class="danger">删除图层</button>
+      </div>
+      <div class="tool-palette" id="toolPalette">
+        <div class="panel-head">
+          <h2>工具</h2>
+          <span class="muted">V L E A</span>
+        </div>
+        <div class="tool-grid">
+          <button type="button" id="toolSelect" data-tool="select" title="选择 (V)">
+            <svg viewBox="0 0 72 40" aria-hidden="true">
+              <rect x="10" y="11" width="34" height="18" fill="none" stroke="#2563eb" stroke-width="1.6"></rect>
+              <rect x="7" y="8" width="5" height="5" fill="#fff" stroke="#2563eb"></rect>
+              <rect x="42" y="8" width="5" height="5" fill="#fff" stroke="#2563eb"></rect>
+              <rect x="7" y="27" width="5" height="5" fill="#fff" stroke="#2563eb"></rect>
+              <rect x="42" y="27" width="5" height="5" fill="#fff" stroke="#2563eb"></rect>
+              <path d="M50 6 l10 16 h-5 l1.2 8 -5.2-8.5 H46 z" fill="#1c2834"></path>
+            </svg>
+            <span>选择</span>
+          </button>
+          <button type="button" id="toolLine" data-tool="line" title="直线 (L)">
+            <svg viewBox="0 0 72 40" aria-hidden="true">
+              <line x1="10" y1="29" x2="62" y2="11" stroke="#1d4ed8" stroke-width="2.4" stroke-linecap="round"></line>
+              <rect x="6" y="25" width="6" height="6" fill="#fff" stroke="#2563eb"></rect>
+              <rect x="58" y="7" width="6" height="6" fill="#fff" stroke="#2563eb"></rect>
+            </svg>
+            <span>直线</span>
+          </button>
+          <button type="button" id="toolEllipse" data-tool="ellipse" title="椭圆 (E)">
+            <svg viewBox="0 0 72 40" aria-hidden="true">
+              <rect x="12" y="6" width="48" height="28" fill="none" stroke="#7c3aed" stroke-width="1" stroke-dasharray="2 2"></rect>
+              <ellipse cx="36" cy="20" rx="24" ry="14" fill="none" stroke="#7c3aed" stroke-width="2.4"></ellipse>
+              <circle cx="36" cy="20" r="1.6" fill="#7c3aed"></circle>
+            </svg>
+            <span>椭圆</span>
+          </button>
+          <button type="button" id="toolArc" data-tool="arc" title="圆弧 (A)">
+            <svg viewBox="0 0 72 40" aria-hidden="true">
+              <circle cx="18" cy="20" r="1.8" fill="#16a34a"></circle>
+              <path d="M18 20 H36" fill="none" stroke="#16a34a" stroke-width="1" stroke-dasharray="2 2"></path>
+              <path d="M36 20 A 18 18 0 0 1 18 38" fill="none" stroke="#16a34a" stroke-width="2.4" stroke-linecap="round"></path>
+            </svg>
+            <span>圆弧</span>
+          </button>
+        </div>
+        <label class="snap-toggle" title="绘制和拖动时吸附端点、直线和切点">
+          <input type="checkbox" id="snapEnabled" checked>
+          吸附
+        </label>
+      </div>
+    </aside>
+
+    <div class="viewport" id="viewport">
+      <canvas id="view"></canvas>
+      <div class="scroller" id="scroller" tabindex="0">
+        <div class="spacer" id="spacer"></div>
+      </div>
+    </div>
+
+    <aside class="props" id="props">
+      <h2 id="propTitle">未选中</h2>
+      <fieldset id="styleFieldset" disabled>
+        <legend>样式</legend>
+        <div class="fields">
+          <label>颜色<input type="color" id="styleColor" value="#1d4ed8"></label>
+          <label>线型
+            <select id="styleLine">
+              <option value="solid">实线</option>
+              <option value="dashed">虚线</option>
+              <option value="dashdot">点划线</option>
+            </select>
+          </label>
+          <label>线宽<input type="number" id="styleWidth" min="1" max="20" step="1" value="2"></label>
+        </div>
+        <button type="button" id="applyStyle">应用样式</button>
+      </fieldset>
+      <fieldset id="geomFieldset" disabled>
+        <legend>几何</legend>
+        <div id="geomFields"></div>
+        <button type="button" id="applyGeom">应用几何</button>
+      </fieldset>
+    </aside>
+  </div>
+
+  <footer class="status">
+    <span id="statusTool">工具：选择</span>
+    <span id="statusHint">点击图元或图片选中。</span>
+    <strong id="statusMsg">就绪</strong>
+    <span id="statusCoord">—</span>
+  </footer>
+
+  <div id="modal" class="modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <h2 id="modalTitle"></h2>
+      <p id="modalMessage"></p>
+      <div id="modalFields"></div>
+      <p id="modalError" class="error"></p>
+      <div id="modalButtons" class="modal-actions"></div>
+    </div>
+  </div>
+
+  <script src="js/geometry.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
