@@ -5,6 +5,7 @@ Serves this folder and copies an EMF onto the Windows clipboard for Visio.
 import os
 import sys
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import webbrowser
 
 CF_ENHMETAFILE = 14
 
@@ -97,6 +98,7 @@ def main():
     os.chdir(os.path.dirname(os.path.abspath(__file__)))
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     print("weld-annot http://127.0.0.1:%d/" % port)
+    webbrowser.open("http://127.0.0.1:%d/" % port)
     server.serve_forever()
 
 
