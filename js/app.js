@@ -499,7 +499,7 @@
 
   function currentHint() {
     if (state.tool === "select") return "悬停圆弧可拖半径，悬停圆心可移动。方向键微调 1 像素，Shift 为 10 像素。空白处拖出矩形可框选。";
-    if (state.tool === "line") return "按下拖动、松开生成。靠近端点、中点或其他线会吸附。Shift 锁定水平或竖直。短于 1 像素不生成。";
+    if (state.tool === "line") return "按住向外拖动生成直线。单击已有直线显示控制柄。靠近端点、交点会吸附。Shift 锁定水平或竖直。";
     if (state.tool === "ellipse") return "按下定圆心，拖到外接矩形一角后松开。靠近直线会贴边。Shift 画正圆。过小不生成。";
     if (state.tool === "rect") return "从一角拖到对角后松开。Shift 画正方形。宽或高小于 1 像素不生成。";
     if (state.tool === "measure") return "依次点两个点，得到像素距离。Shift 把第二点锁在水平或竖直方向。Esc 取消。";
@@ -1246,19 +1246,31 @@
     if (event.button !== 0) return;
     event.preventDefault();
     const pos = rememberPointer(event);
-    if (state.tool === "line" || state.tool === "ellipse" || state.tool === "rect") {
-      if (editMatchingShape(event, pos)) return;
-      clearShapeSelection();
-    }
     if (state.tool === "line") {
+      const single = selectedObject();
+      const handle = hitActiveHandle(pos.sx, pos.sy);
+      if (handle && single && single.kind === "shape" && single.obj.type === "line") {
+        beginShapeHandle(event, pos, single.obj, handle);
+        return;
+      }
       const snapped = snapPoint(snapGuides(), pos.world.x, pos.world.y, state.zoom);
       const point = snapped || pos.world;
       showSnap(snapped);
-      state.draft = { type: "line", x1: point.x, y1: point.y, x2: point.x, y2: point.y };
-      state.interaction = { mode: "line", pointerId: event.pointerId };
+      state.interaction = {
+        mode: "pending-line",
+        pointerId: event.pointerId,
+        startScreen: pos,
+        startWorld: pos.world,
+        x1: point.x,
+        y1: point.y,
+      };
       capture(event);
       requestRender();
       return;
+    }
+    if (state.tool === "ellipse" || state.tool === "rect") {
+      if (editMatchingShape(event, pos)) return;
+      clearShapeSelection();
     }
     if (state.tool === "ellipse") {
       const snapped = snapPoint(snapGuides(), pos.world.x, pos.world.y, state.zoom);
@@ -1305,6 +1317,13 @@
         interaction.y2 = live.world.y;
         requestRender();
         return;
+      }
+      if (interaction.mode === "pending-line") {
+        const distance = Math.hypot(live.sx - interaction.startScreen.sx, live.sy - interaction.startScreen.sy);
+        if (distance < 4) return;
+        clearShapeSelection();
+        state.draft = { type: "line", x1: interaction.x1, y1: interaction.y1, x2: interaction.x1, y2: interaction.y1 };
+        interaction.mode = "line";
       }
       if (interaction.mode === "line") {
         let hit = null;
@@ -1402,6 +1421,23 @@
     const interaction = state.interaction;
     if (!interaction || interaction.pointerId !== event.pointerId) return;
     const pos = eventPos(event);
+    if (interaction.mode === "pending-line") {
+      state.interaction = null;
+      state.snapPreview = null;
+      const shape = G.hitTestShape(state.shapes, interaction.startWorld.x, interaction.startWorld.y, G.HIT_SCREEN_PX / state.zoom);
+      if (shape && shape.type === "line") {
+        selectOnly("shape", shape.id);
+        syncProps();
+        renderLayers();
+        setStatus("已选中直线");
+      } else {
+        clearShapeSelection();
+      }
+      syncBounds(pos);
+      updateChrome();
+      requestRender();
+      return;
+    }
     if (interaction.mode === "line") {
       const draft = state.draft;
       state.draft = null;
@@ -1989,7 +2025,7 @@
   function restoreInteraction() {
     const interaction = state.interaction;
     if (!interaction) return;
-    if (interaction.mode === "line" || interaction.mode === "ellipse" || interaction.mode === "rect" || interaction.mode === "marquee") {
+    if (interaction.mode === "line" || interaction.mode === "pending-line" || interaction.mode === "ellipse" || interaction.mode === "rect" || interaction.mode === "marquee") {
       if (interaction.mode !== "marquee") state.draft = null;
       state.snapPreview = null;
       return;
