@@ -865,12 +865,12 @@
     }
   }
 
-  function strokeMeasureLine(ctx, a, b, color, dashed) {
+  function strokeMeasureLine(ctx, a, b, color, dashed, zoom) {
     ctx.save();
     ctx.strokeStyle = color;
     ctx.fillStyle = color;
-    ctx.lineWidth = 1.25 / state.zoom;
-    ctx.setLineDash(dashed ? [5 / state.zoom, 4 / state.zoom] : []);
+    ctx.lineWidth = 1.25 / zoom;
+    ctx.setLineDash(dashed ? [5 / zoom, 4 / zoom] : []);
     ctx.beginPath();
     ctx.moveTo(a.x, a.y);
     ctx.lineTo(b.x, b.y);
@@ -878,18 +878,19 @@
     ctx.restore();
   }
 
-  function drawMeasure(ctx) {
+  function drawMeasure(ctx, zoom) {
     if (state.tool !== "measure") return;
+    const scale = zoom || state.zoom;
     const activeId = state.measure && state.measure.historyId;
     measureHistory.forEach((item) => {
       if (item.id === activeId) return;
-      strokeMeasureLine(ctx, item.a, item.b, "rgba(15, 118, 110, 0.55)", false);
+      strokeMeasureLine(ctx, item.a, item.b, "rgba(15, 118, 110, 0.55)", false, scale);
       ctx.save();
       ctx.fillStyle = "#0f766e";
-      ctx.font = (13 / state.zoom) + "px sans-serif";
+      ctx.font = (13 / scale) + "px sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "bottom";
-      ctx.fillText(item.length.toFixed(2) + " px", (item.a.x + item.b.x) / 2, (item.a.y + item.b.y) / 2 - 6 / state.zoom);
+      ctx.fillText(item.length.toFixed(2) + " px", (item.a.x + item.b.x) / 2, (item.a.y + item.b.y) / 2 - 6 / scale);
       ctx.restore();
     });
     if (!state.measure) return;
@@ -898,12 +899,12 @@
     if (!a || !b) return;
     const length = G.lineLength(a.x, a.y, b.x, b.y);
     ctx.save();
-    strokeMeasureLine(ctx, a, b, "#111111", !state.measure.b);
+    strokeMeasureLine(ctx, a, b, "#111111", !state.measure.b, scale);
     ctx.strokeStyle = "#111111";
     ctx.fillStyle = "#111111";
-    ctx.lineWidth = 1.25 / state.zoom;
+    ctx.lineWidth = 1.25 / scale;
     ctx.setLineDash([]);
-    const mark = 4 / state.zoom;
+    const mark = 4 / scale;
     [a, b].forEach((point) => {
       ctx.beginPath();
       ctx.moveTo(point.x - mark, point.y);
@@ -912,10 +913,10 @@
       ctx.lineTo(point.x, point.y + mark);
       ctx.stroke();
     });
-    ctx.font = (13 / state.zoom) + "px sans-serif";
+    ctx.font = (13 / scale) + "px sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "bottom";
-    ctx.fillText(length.toFixed(2) + " px", (a.x + b.x) / 2, (a.y + b.y) / 2 - 6 / state.zoom);
+    ctx.fillText(length.toFixed(2) + " px", (a.x + b.x) / 2, (a.y + b.y) / 2 - 6 / scale);
     ctx.restore();
   }
 
@@ -951,6 +952,7 @@
       ctx.fillRect(state.bounds.x, state.bounds.y, state.bounds.w, state.bounds.h);
       state.layers.forEach((layer) => drawLayer(ctx, layer));
       state.shapes.forEach((shape) => drawShape(ctx, shape));
+      drawMeasure(ctx, MEASURE_MAG);
       ctx.restore();
       coord.textContent = "[" + world.x.toExponential(4) + ", " + world.y.toExponential(4) + "]";
     }
@@ -1114,8 +1116,8 @@
       selectedItems().forEach((item) => {
         if (item.kind === "layer") drawImageSelection(ctx, item.obj);
       });
-      activeHandles().forEach((handle) => drawHandle(ctx, handle.x, handle.y));
     }
+    activeHandles().forEach((handle) => drawHandle(ctx, handle.x, handle.y));
     ctx.restore();
   }
 
@@ -1135,9 +1137,10 @@
   }
 
   function activeHandles() {
-    if (state.tool !== "select" || !state.selection) return [];
+    if (!state.selection) return [];
     const sel = selectedObject();
     if (!sel) return [];
+    if (state.tool !== "select" && (sel.kind !== "shape" || sel.obj.type !== state.tool)) return [];
     if (sel.kind === "layer") {
       const layer = sel.obj;
       const right = layer.x + layer.width;
@@ -1243,6 +1246,10 @@
     if (event.button !== 0) return;
     event.preventDefault();
     const pos = rememberPointer(event);
+    if (state.tool === "line" || state.tool === "ellipse" || state.tool === "rect") {
+      if (editMatchingShape(event, pos)) return;
+      clearShapeSelection();
+    }
     if (state.tool === "line") {
       const snapped = snapPoint(snapGuides(), pos.world.x, pos.world.y, state.zoom);
       const point = snapped || pos.world;
@@ -1273,7 +1280,12 @@
       requestRender();
       return;
     }
-    if (state.tool === "arc") { handleArcClick(pos); return; }
+    if (state.tool === "arc") {
+      if (!state.draft && editMatchingShape(event, pos)) return;
+      if (!state.draft) clearShapeSelection();
+      handleArcClick(pos);
+      return;
+    }
     if (state.tool === "measure") { handleMeasureClick(pos, event.shiftKey); return; }
     handleSelectDown(event, pos);
   }
@@ -1771,12 +1783,7 @@
       return;
     }
     if (handle && single && single.kind === "shape") {
-      state.interaction = {
-        mode: single.obj.type === "rect" ? "rect-resize" : "shape-handle",
-        id: single.obj.id, handle, orig: clone(single.obj),
-        startWorld: pos.world, startScreen: pos, pointerId: event.pointerId,
-      };
-      capture(event);
+      beginShapeHandle(event, pos, single.obj, handle);
       return;
     }
     const shape = G.hitTestShape(state.shapes, pos.world.x, pos.world.y, G.HIT_SCREEN_PX / state.zoom);
@@ -1927,13 +1934,48 @@
     requestRender();
   }
 
+  function clearShapeSelection() {
+    if (!state.selection) return;
+    state.selection = null;
+    syncProps();
+  }
+
+  function beginShapeHandle(event, pos, shape, handle) {
+    state.interaction = {
+      mode: shape.type === "rect" ? "rect-resize" : "shape-handle",
+      id: shape.id, handle, orig: clone(shape),
+      startWorld: pos.world, startScreen: pos, pointerId: event.pointerId,
+    };
+    capture(event);
+  }
+
+  function editMatchingShape(event, pos) {
+    const single = selectedObject();
+    const handle = hitActiveHandle(pos.sx, pos.sy);
+    if (handle && single && single.kind === "shape" && single.obj.type === state.tool) {
+      beginShapeHandle(event, pos, single.obj, handle);
+      return true;
+    }
+    const shape = G.hitTestShape(state.shapes, pos.world.x, pos.world.y, G.HIT_SCREEN_PX / state.zoom);
+    if (!shape || shape.type !== state.tool) return false;
+    selectOnly("shape", shape.id);
+    syncProps();
+    renderLayers();
+    updateChrome();
+    requestRender();
+    return true;
+  }
+
   function updateCursor(pos) {
+    const handle = hitActiveHandle(pos.sx, pos.sy);
+    if (handle && handle !== "p1" && handle !== "p2") {
+      scroller.style.cursor = HANDLE_CURSOR[handle] || "crosshair";
+      return;
+    }
     if (state.tool !== "select") {
       scroller.style.cursor = "crosshair";
       return;
     }
-    const handle = hitActiveHandle(pos.sx, pos.sy);
-    if (handle) { scroller.style.cursor = HANDLE_CURSOR[handle] || "crosshair"; return; }
     const hit = G.hitTestShape(state.shapes, pos.world.x, pos.world.y, G.HIT_SCREEN_PX / state.zoom);
     const grouped = state.selection && state.selection.length > 1 && hit && isSelected("shape", hit.id);
     if (hit && hit.type === "arc" && !grouped) {
@@ -2520,6 +2562,7 @@
     state.hoverId = null;
     state.zoom = 1;
     state.projectHandle = null;
+    state.projectName = "未命名.annot";
     pushHistory();
     rememberSaved();
     try { await snapDelete(); } catch (err) { /* the canvas is already clear */ }
