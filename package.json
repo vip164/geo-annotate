@@ -1,8 +1,50 @@
 {
   "name": "weld-annot",
+  "version": "1.0.0",
   "private": true,
   "description": "在焊接截面照片和轮廓图上绘制直线、交点和劣弧的示意图工具",
+  "main": "electron/main.js",
   "scripts": {
-    "test": "node --test tests"
+    "test": "node --test tests",
+    "desktop": "electron .",
+    "dist": "electron-builder --win portable nsis"
+  },
+  "dependencies": {
+    "koffi": "^2.14.1"
+  },
+  "devDependencies": {
+    "electron": "^33.4.11",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "vip164.weld-annot",
+    "productName": "焊接示意图标注",
+    "directories": { "output": "dist" },
+    "files": [
+      "index.html",
+      "css/**/*",
+      "js/**/*",
+      "electron/**/*",
+      "package.json",
+      "LICENSE"
+    ],
+    "asarUnpack": ["node_modules/koffi/**"],
+    "win": {
+      "target": [
+        { "target": "portable", "arch": ["x64"] },
+        { "target": "nsis", "arch": ["x64"] }
+      ],
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "weld-annot-portable.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "weld-annot-setup.exe",
+      "shortcutName": "焊接示意图标注"
+    }
   }
 }

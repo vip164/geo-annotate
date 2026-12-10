@@ -432,3 +432,20 @@ test("emf keeps each primitive as its own record so Visio can ungroup it", () =>
   assert.equal(photo[8 + 113], 0);
   assert.equal(photo[8 + 114], 255);
 });
+
+test("magnify view is the source size times the scale and survives the project file", () => {
+  const shape = { type: "magnify", x: 10, y: 20, w: 30, h: 40, vx: 80, vy: 5, scale: 3, color: "#ffffff", lineStyle: "dashed", lineWidth: 2 };
+  const view = G.magnifyViewBox(shape);
+  assert.equal(view.w, 90);
+  assert.equal(view.h, 120);
+  assert.equal(G.magnifyScale({ scale: 9 }), 8);
+  const saved = G.serializeProject([], [Object.assign({ id: "m1" }, shape)]);
+  const loaded = G.parseProject(saved);
+  assert.equal(loaded.shapes[0].type, "magnify");
+  assert.equal(loaded.shapes[0].scale, 3);
+  assert.equal(loaded.shapes[0].vx, 80);
+  const links = G.magnifyLinks(shape);
+  assert.equal(links.length, 2);
+  assert.equal(links[0][0], 40);
+  assert.equal(links[0][2], 80);
+});

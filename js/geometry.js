@@ -17,6 +17,7 @@
     ellipse: { color: "#7c3aed", lineStyle: "solid", lineWidth: 2 },
     rect: { color: "#b45309", lineStyle: "solid", lineWidth: 2 },
     intersection: { color: "#dc2626", lineStyle: "solid", lineWidth: 2 },
+    magnify: { color: "#ffffff", lineStyle: "dashed", lineWidth: 2 },
   };
 
   function clamp(value, min, max) {
@@ -151,6 +152,13 @@
       const h = Number(shape.h);
       if (!(w > 0) || !(h > 0)) return { x: shape.x - pad, y: shape.y - pad, w: pad * 2, h: pad * 2 };
       return { x: shape.x - pad, y: shape.y - pad, w: w + pad * 2, h: h + pad * 2 };
+    }
+    if (shape.type === "magnify" && shape.w > 0 && shape.h > 0) {
+      const view = magnifyViewBox(shape);
+      return unionRects([
+        { x: shape.x - pad, y: shape.y - pad, w: shape.w + pad * 2, h: shape.h + pad * 2 },
+        { x: view.x - pad, y: view.y - pad, w: view.w + pad * 2, h: view.h + pad * 2 },
+      ]);
     }
     if (shape.type === "ellipse") {
       const rx = Number(shape.rx);
@@ -342,6 +350,10 @@
     if (shape.type === "rect" && shape.w > 0 && shape.h > 0) {
       return rectEdges(shape).some((edge) => segmentHitsRect(edge.x1, edge.y1, edge.x2, edge.y2, rect));
     }
+    if (shape.type === "magnify" && shape.w > 0 && shape.h > 0) {
+      const view = magnifyViewBox(shape);
+      return rectsIntersect({ x: shape.x, y: shape.y, w: shape.w, h: shape.h }, rect) || rectsIntersect(view, rect);
+    }
     if (shape.type === "ellipse" && shape.rx > 0 && shape.ry > 0) {
       return sampledCurveHitsRect(64, (t) => ({
         x: shape.cx + shape.rx * Math.cos(t * Math.PI * 2),
@@ -399,6 +411,45 @@
       w: Math.abs(dx),
       h: Math.abs(dy),
     };
+  }
+
+  function magnifyScale(shape) {
+    const scale = Math.round(Number(shape && shape.scale));
+    return clamp(Number.isFinite(scale) ? scale : 3, 2, 8);
+  }
+
+  function magnifyViewBox(shape) {
+    const scale = magnifyScale(shape);
+    return { x: Number(shape.vx), y: Number(shape.vy), w: shape.w * scale, h: shape.h * scale };
+  }
+
+  function magnifyLinks(shape) {
+    const source = { x: shape.x, y: shape.y, w: shape.w, h: shape.h };
+    const view = magnifyViewBox(shape);
+    const dx = (view.x + view.w / 2) - (source.x + source.w / 2);
+    const dy = (view.y + view.h / 2) - (source.y + source.h / 2);
+    if (Math.abs(dx) >= Math.abs(dy)) {
+      if (dx >= 0) {
+        return [
+          [source.x + source.w, source.y, view.x, view.y],
+          [source.x + source.w, source.y + source.h, view.x, view.y + view.h],
+        ];
+      }
+      return [
+        [source.x, source.y, view.x + view.w, view.y],
+        [source.x, source.y + source.h, view.x + view.w, view.y + view.h],
+      ];
+    }
+    if (dy >= 0) {
+      return [
+        [source.x, source.y + source.h, view.x, view.y],
+        [source.x + source.w, source.y + source.h, view.x + view.w, view.y],
+      ];
+    }
+    return [
+      [source.x, source.y, view.x, view.y + view.h],
+      [source.x + source.w, source.y, view.x + view.w, view.y + view.h],
+    ];
   }
 
   function layerEdgeLines(layer) {
@@ -538,6 +589,19 @@
       ];
     }
     if (shape.type === "intersection") return [{ x: shape.x, y: shape.y, kind: "intersection" }];
+    if (shape.type === "magnify" && shape.w > 0 && shape.h > 0) {
+      const view = magnifyViewBox(shape);
+      return [
+        { x: shape.x, y: shape.y, kind: "endpoint" },
+        { x: shape.x + shape.w, y: shape.y, kind: "endpoint" },
+        { x: shape.x + shape.w, y: shape.y + shape.h, kind: "endpoint" },
+        { x: shape.x, y: shape.y + shape.h, kind: "endpoint" },
+        { x: view.x, y: view.y, kind: "endpoint" },
+        { x: view.x + view.w, y: view.y, kind: "endpoint" },
+        { x: view.x + view.w, y: view.y + view.h, kind: "endpoint" },
+        { x: view.x, y: view.y + view.h, kind: "endpoint" },
+      ];
+    }
     return [];
   }
 
@@ -901,6 +965,11 @@
         if (Math.hypot(shape.x - x, shape.y - y) <= reach) return shape;
       } else if (shape.type === "rect" && shape.w > 0 && shape.h > 0) {
         if (rectEdges(shape).some((edge) => distToSegment(x, y, edge.x1, edge.y1, edge.x2, edge.y2) <= tolWorld)) return shape;
+      } else if (shape.type === "magnify" && shape.w > 0 && shape.h > 0) {
+        const view = magnifyViewBox(shape);
+        const inside = pointInRect(x, y, { x: shape.x, y: shape.y, w: shape.w, h: shape.h }) || pointInRect(x, y, view);
+        const nearLink = magnifyLinks(shape).some((link) => distToSegment(x, y, link[0], link[1], link[2], link[3]) <= tolWorld);
+        if (inside || nearLink) return shape;
       } else if (shape.type === "ellipse") {
         if (distToEllipse(x, y, shape.cx, shape.cy, shape.rx, shape.ry) <= tolWorld) return shape;
       } else if (shape.type === "arc" && shape.r > 0) {
@@ -925,6 +994,9 @@
     if (shape.type === "arc") return Object.assign({}, shape, { cx: shape.cx + dx, cy: shape.cy + dy });
     if (shape.type === "ellipse") return Object.assign({}, shape, { cx: shape.cx + dx, cy: shape.cy + dy });
     if (shape.type === "rect") return Object.assign({}, shape, { x: shape.x + dx, y: shape.y + dy });
+    if (shape.type === "magnify") {
+      return Object.assign({}, shape, { x: shape.x + dx, y: shape.y + dy, vx: shape.vx + dx, vy: shape.vy + dy });
+    }
     if (shape.type === "intersection") return Object.assign({}, shape, { x: shape.x + dx, y: shape.y + dy });
     return Object.assign({}, shape);
   }
@@ -1036,6 +1108,20 @@
           return;
         }
         shapes.push(Object.assign({ id, type: "rect", x, y, w, h }, cleanStyle(raw, DEFAULT_STYLE.rect)));
+      } else if (raw.type === "magnify") {
+        const x = Number(raw.x);
+        const y = Number(raw.y);
+        const w = Number(raw.w);
+        const h = Number(raw.h);
+        const vx = Number(raw.vx);
+        const vy = Number(raw.vy);
+        if (![x, y, w, h, vx, vy].every(Number.isFinite) || w <= 0 || h <= 0) {
+          warnings.push("已跳过无效放大");
+          return;
+        }
+        shapes.push(Object.assign({
+          id, type: "magnify", x, y, w, h, vx, vy, scale: magnifyScale(raw),
+        }, cleanStyle(raw, DEFAULT_STYLE.magnify)));
       } else if (raw.type === "arc") {
         const cx = Number(raw.cx);
         const cy = Number(raw.cy);
@@ -1102,6 +1188,19 @@
         if (shape.type === "rect") {
           return Object.assign({ id: shape.id, type: "rect", x: shape.x, y: shape.y, w: shape.w, h: shape.h }, style);
         }
+        if (shape.type === "magnify") {
+          return Object.assign({
+            id: shape.id,
+            type: "magnify",
+            x: shape.x,
+            y: shape.y,
+            w: shape.w,
+            h: shape.h,
+            vx: shape.vx,
+            vy: shape.vy,
+            scale: magnifyScale(shape),
+          }, style);
+        }
         return Object.assign({
           id: shape.id,
           type: "arc",
@@ -1127,7 +1226,7 @@
     const items = (shapes || []).filter((shape) => {
       if (!shape) return false;
       if (shape.type === "line") return true;
-      if (shape.type === "rect") return shape.w > 0 && shape.h > 0;
+      if (shape.type === "rect" || shape.type === "magnify") return shape.w > 0 && shape.h > 0;
       if (shape.type === "ellipse") return shape.rx > 0 && shape.ry > 0;
       if (shape.type === "arc") return shape.r > 0 && arcRenderParams(shape.startAngle, shape.endAngle).sweep > 0;
       return shape.type === "intersection";
@@ -1296,6 +1395,19 @@
         polyline(shape, [
           [shape.x, shape.y], [right, shape.y], [right, bottom], [shape.x, bottom], [shape.x, shape.y],
         ]);
+      } else if (shape.type === "magnify") {
+        const view = magnifyViewBox(shape);
+        const right = shape.x + shape.w;
+        const bottom = shape.y + shape.h;
+        const vRight = view.x + view.w;
+        const vBottom = view.y + view.h;
+        polyline(shape, [
+          [shape.x, shape.y], [right, shape.y], [right, bottom], [shape.x, bottom], [shape.x, shape.y],
+        ]);
+        polyline(shape, [
+          [view.x, view.y], [vRight, view.y], [vRight, vBottom], [view.x, vBottom], [view.x, view.y],
+        ]);
+        magnifyLinks(shape).forEach((link) => polyline(shape, [[link[0], link[1]], [link[2], link[3]]]));
       } else if (shape.type === "ellipse") {
         polyBezier(shape, bezierChain(shape.cx, shape.cy, shape.rx, shape.ry, 0, 360));
       } else if (shape.type === "arc") {
@@ -1506,6 +1618,9 @@
     layerEdgeLines,
     rectEdges,
     rectangleFromCorners,
+    magnifyScale,
+    magnifyViewBox,
+    magnifyLinks,
     buildEmf,
     snapPoint,
     snapAlongAxis,

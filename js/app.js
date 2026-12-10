@@ -2,7 +2,7 @@
   "use strict";
 
   const G = window.WeldGeom;
-  const TOOL_NAMES = { select: "选择", line: "直线", ellipse: "椭圆", arc: "圆弧", rect: "矩形", measure: "测量" };
+  const TOOL_NAMES = { select: "选择", line: "直线", ellipse: "椭圆", arc: "圆弧", rect: "矩形", magnify: "放大", measure: "测量" };
   const MEASURE_MAG = 5;
   const SNAP_LABELS = {
     endpoint: "端点", midpoint: "中点", intersection: "交点", center: "圆心",
@@ -35,6 +35,7 @@
     measureCursor: null,
     interaction: null,
     projectHandle: null,
+    desktopPath: null,
     projectName: "未命名.annot",
     lastPointer: null,
     pointerSeen: false,
@@ -62,17 +63,35 @@
   document.addEventListener("DOMContentLoaded", init);
 
   function init() {
+    if (desktop()) {
+      document.body.classList.add("desktop");
+      $("titlebar").hidden = false;
+      bindTitlebar();
+    }
     bindChrome();
     bindPointer();
     bindKeys();
     bindDrop(toolbar);
     bindDrop(layerPanel);
     bindDrop(viewport);
-    window.addEventListener("beforeunload", (event) => {
-      if (!state.dirty) return;
-      event.preventDefault();
-      event.returnValue = "";
-    });
+    if (desktop()) {
+      let closePrompt = false;
+      desktop().onCloseRequest(async () => {
+        if (closePrompt) return;
+        closePrompt = true;
+        try {
+          if (await ensureSavedOrDiscard()) desktop().allowClose();
+        } finally {
+          closePrompt = false;
+        }
+      });
+    } else {
+      window.addEventListener("beforeunload", (event) => {
+        if (!state.dirty) return;
+        event.preventDefault();
+        event.returnValue = "";
+      });
+    }
     new ResizeObserver(() => requestRender()).observe(viewport);
     const snapBox = $("snapEnabled");
     try {
@@ -104,6 +123,7 @@
     $("toolEllipse").addEventListener("click", () => setTool("ellipse"));
     $("toolArc").addEventListener("click", () => setTool("arc"));
     $("toolRect").addEventListener("click", () => setTool("rect"));
+    $("toolMagnify").addEventListener("click", () => setTool("magnify"));
     $("toolMeasure").addEventListener("click", () => setTool("measure"));
     $("clearMeasureHistory").addEventListener("click", clearMeasureHistory);
     $("exportEmf").addEventListener("click", exportEmf);
@@ -202,6 +222,7 @@
       else if (lower === "e") setTool("ellipse");
       else if (lower === "a") setTool("arc");
       else if (lower === "r") setTool("rect");
+      else if (lower === "g") setTool("magnify");
       else if (lower === "m") setTool("measure");
     });
     window.addEventListener("keyup", (event) => {
@@ -268,6 +289,21 @@
 
   function isImageFile(file) {
     return Boolean(file && ((file.type && file.type.startsWith("image/")) || /\.(png|jpe?g|gif|webp|bmp)$/i.test(file.name)));
+  }
+
+  function desktop() {
+    return window.weldDesktop || null;
+  }
+
+  function desktopFilePath(file) {
+    const api = desktop();
+    if (!api || !file) return "";
+    try {
+      const found = api.pathForFile(file);
+      return G.isAbsolutePath(found) ? found : "";
+    } catch (err) {
+      return "";
+    }
   }
 
   function canUsePicker(kind) {
@@ -494,6 +530,7 @@
     if (sel.obj.type === "arc") return "圆弧";
     if (sel.obj.type === "ellipse") return "椭圆";
     if (sel.obj.type === "rect") return "矩形";
+    if (sel.obj.type === "magnify") return "放大";
     return "交点";
   }
 
@@ -502,6 +539,7 @@
     if (state.tool === "line") return "按住向外拖动生成直线。单击已有直线显示控制柄。靠近端点、交点会吸附。Shift 锁定水平或竖直。";
     if (state.tool === "ellipse") return "按下定圆心，拖到外接矩形一角后松开。靠近直线会贴边。Shift 画正圆。过小不生成。";
     if (state.tool === "rect") return "从一角拖到对角后松开。Shift 画正方形。宽或高小于 1 像素不生成。";
+    if (state.tool === "magnify") return "拖出要放大的区域。松开后拖动放大图改变位置，拖动小框移动取景。几何里改倍幅，样式里改线条颜色。";
     if (state.tool === "measure") return "依次点两个点，得到像素距离。Shift 把第二点锁在水平或竖直方向。Esc 取消。";
     if (state.draft && state.draft.type === "arc" && state.draft.step >= 2) {
       return "第 3 下只取终点方位角，半径不变。终点靠近直线或圆弧时会吸到交点。只生成劣弧。";
@@ -547,6 +585,63 @@
     const redoButton = $("redoChange");
     if (undoButton) undoButton.disabled = historyIndex <= 0;
     if (redoButton) redoButton.disabled = historyIndex < 0 || historyIndex >= history.length - 1;
+    const menuUndo = $("menuUndo");
+    const menuRedo = $("menuRedo");
+    const menuCopy = $("menuCopy");
+    const menuDelete = $("menuDelete");
+    if (menuUndo) menuUndo.disabled = historyIndex <= 0;
+    if (menuRedo) menuRedo.disabled = historyIndex < 0 || historyIndex >= history.length - 1;
+    if (menuCopy) menuCopy.disabled = !items.length;
+    if (menuDelete) menuDelete.disabled = !items.length;
+  }
+
+  function closeTitleMenus() {
+    document.querySelectorAll(".title-dropdown").forEach((menu) => { menu.hidden = true; });
+    document.querySelectorAll(".title-menu-btn").forEach((button) => button.classList.remove("open"));
+  }
+
+  function bindTitlebar() {
+    const commands = {
+      open: () => openProject(),
+      save: () => saveProject(),
+      exportPng: () => exportPng(),
+      exportEmf: () => exportEmf(),
+      copyVisio: () => copyEmfToVisio(),
+      undo: () => undo(),
+      redo: () => redo(),
+      copy: () => copySelected(),
+      delete: () => deleteSelection(),
+      zoomIn: () => zoomBy(1.1),
+      zoomOut: () => zoomBy(1 / 1.1),
+      zoomFit: () => fitWindow(),
+      zoomActual: () => zoomActual(),
+      help: () => openModal({
+        title: "快捷键",
+        message: "选择 V，直线 L，椭圆 E，圆弧 A，矩形 R，放大 G，测量 M。Ctrl+O 打开，Ctrl+S 保存，Ctrl+Z 撤销，Ctrl+Y 重做。+ / - / 0 缩放。Delete 删除。",
+        buttons: [{ id: "ok", label: "好", primary: true }],
+      }),
+    };
+    document.querySelectorAll(".title-menu-btn").forEach((button) => {
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const dropdown = button.parentElement.querySelector(".title-dropdown");
+        const willOpen = dropdown.hidden;
+        closeTitleMenus();
+        dropdown.hidden = !willOpen;
+        button.classList.toggle("open", willOpen);
+      });
+    });
+    document.querySelectorAll(".title-dropdown button").forEach((button) => {
+      button.addEventListener("click", () => {
+        const run = commands[button.dataset.cmd];
+        closeTitleMenus();
+        if (run) run();
+      });
+    });
+    document.addEventListener("pointerdown", (event) => {
+      if (!event.target.closest(".title-menu")) closeTitleMenus();
+    });
+    window.addEventListener("blur", closeTitleMenus);
   }
 
   function contentShapes() {
@@ -689,6 +784,10 @@
     ctx.imageSmoothingQuality = "high";
     state.layers.forEach((layer) => drawLayer(ctx, layer));
     state.shapes.forEach((shape) => {
+      if (shape.type === "magnify") {
+        drawMagnify(ctx, shape);
+        return;
+      }
       if (haloColor(shape)) drawHalo(ctx, shape, haloColor(shape));
       drawShape(ctx, shape);
     });
@@ -716,6 +815,150 @@
     ctx.setLineDash([]);
     traceShape(ctx, shape);
     ctx.stroke();
+    ctx.restore();
+  }
+
+  function magnifyFromDraft(draft) {
+    const box = G.rectangleFromCorners(draft.x1, draft.y1, draft.x2, draft.y2, Boolean(draft.square));
+    if (!(box.w > 0) || !(box.h > 0)) return null;
+    const scale = 3;
+    const gap = Math.max(16, box.w * 0.35);
+    return Object.assign({
+      type: "magnify",
+      x: box.x,
+      y: box.y,
+      w: box.w,
+      h: box.h,
+      vx: box.x + box.w + gap,
+      vy: box.y + (box.h - box.h * scale) / 2,
+      scale,
+    }, G.DEFAULT_STYLE.magnify);
+  }
+
+  function magnifyPart(shape, x, y) {
+    const view = G.magnifyViewBox(shape);
+    if (G.pointInRect(x, y, view)) return "view";
+    if (G.pointInRect(x, y, { x: shape.x, y: shape.y, w: shape.w, h: shape.h })) return "source";
+    return "both";
+  }
+
+  function beginMagnifyMove(event, pos, shape) {
+    state.interaction = {
+      mode: "magnify-move",
+      id: shape.id,
+      part: magnifyPart(shape, pos.world.x, pos.world.y),
+      orig: clone(shape),
+      startWorld: pos.world,
+      startScreen: pos,
+      pointerId: event.pointerId,
+    };
+    capture(event);
+  }
+
+  function magnifyPicture(shape) {
+    const view = G.magnifyViewBox(shape);
+    if (!(shape.w > 1) || !(shape.h > 1) || !(view.w > 1) || !(view.h > 1)) return null;
+    const maxEdge = 1600;
+    let pw = Math.max(1, Math.round(view.w));
+    let ph = Math.max(1, Math.round(view.h));
+    const limit = Math.max(pw, ph);
+    if (limit > maxEdge) {
+      const fit = maxEdge / limit;
+      pw = Math.max(1, Math.round(pw * fit));
+      ph = Math.max(1, Math.round(ph * fit));
+    }
+    const board = document.createElement("canvas");
+    board.width = pw;
+    board.height = ph;
+    const ctx = board.getContext("2d", { willReadFrequently: true });
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.scale(pw / shape.w, ph / shape.h);
+    ctx.translate(-shape.x, -shape.y);
+    state.layers.forEach((layer) => drawLayer(ctx, layer));
+    state.shapes.forEach((other) => {
+      if (other.type === "magnify") return;
+      drawShape(ctx, other);
+    });
+    const pixels = ctx.getImageData(0, 0, pw, ph);
+    return {
+      x: view.x,
+      y: view.y,
+      width: view.w,
+      height: view.h,
+      pixelWidth: pw,
+      pixelHeight: ph,
+      rgba: pixels.data,
+    };
+  }
+
+  function drawMagnify(ctx, shape) {
+    const view = G.magnifyViewBox(shape);
+    const source = { x: shape.x, y: shape.y, w: shape.w, h: shape.h };
+    const strokeMarked = (draw) => {
+      ctx.save();
+      ctx.lineCap = "butt";
+      ctx.lineJoin = "miter";
+      ctx.setLineDash(G.dashPattern(shape.lineStyle, shape.lineWidth));
+      ctx.lineWidth = (Number(shape.lineWidth) || 2) + 1.5;
+      ctx.strokeStyle = "rgba(15, 23, 42, 0.45)";
+      draw();
+      ctx.lineWidth = shape.lineWidth;
+      ctx.strokeStyle = shape.color;
+      draw();
+      ctx.restore();
+    };
+    strokeMarked(() => {
+      G.magnifyLinks(shape).forEach((link) => {
+        ctx.beginPath();
+        ctx.moveTo(link[0], link[1]);
+        ctx.lineTo(link[2], link[3]);
+        ctx.stroke();
+      });
+    });
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(view.x, view.y, view.w, view.h);
+    ctx.clip();
+    ctx.translate(view.x, view.y);
+    ctx.scale(G.magnifyScale(shape), G.magnifyScale(shape));
+    ctx.translate(-shape.x, -shape.y);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    state.layers.forEach((layer) => drawLayer(ctx, layer));
+    state.shapes.forEach((other) => {
+      if (other.type === "magnify") return;
+      drawShape(ctx, other);
+    });
+    ctx.restore();
+    if (isSelected("shape", shape.id)) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(37, 99, 235, 0.9)";
+      ctx.lineWidth = (Number(shape.lineWidth) || 2) + 3;
+      ctx.setLineDash([]);
+      ctx.strokeRect(source.x, source.y, source.w, source.h);
+      ctx.strokeRect(view.x, view.y, view.w, view.h);
+      ctx.restore();
+    }
+    strokeMarked(() => {
+      ctx.strokeRect(source.x, source.y, source.w, source.h);
+      ctx.strokeRect(view.x, view.y, view.w, view.h);
+    });
+    const scale = G.magnifyScale(shape);
+    ctx.save();
+    ctx.font = (13 / state.zoom) + "px sans-serif";
+    const text = "×" + scale;
+    const pad = 6 / state.zoom;
+    const boxW = ctx.measureText(text).width + pad * 2;
+    const boxH = 18 / state.zoom;
+    const badgeX = view.x + view.w - boxW;
+    const badgeY = view.y - boxH - 3 / state.zoom;
+    ctx.fillStyle = "#111111";
+    ctx.fillRect(badgeX, badgeY, boxW, boxH);
+    ctx.fillStyle = "#ffffff";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, badgeX + boxW / 2, badgeY + boxH / 2);
     ctx.restore();
   }
 
@@ -790,6 +1033,11 @@
   function drawDraft(ctx) {
     if (state.draft && state.draft.type === "line") {
       drawShape(ctx, Object.assign({ type: "line" }, state.draft, G.DEFAULT_STYLE.line));
+      return;
+    }
+    if (state.draft && state.draft.type === "magnify") {
+      const preview = magnifyFromDraft(state.draft);
+      if (preview) drawMagnify(ctx, preview);
       return;
     }
     if (state.draft && state.draft.type === "rect") {
@@ -1159,6 +1407,15 @@
         Object.assign({ id: "p2" }, screenPoint(sel.obj.x2, sel.obj.y2)),
       ];
     }
+    if (sel.kind === "shape" && sel.obj.type === "magnify" && sel.obj.w > 0 && sel.obj.h > 0) {
+      const shape = sel.obj;
+      const right = shape.x + shape.w;
+      const bottom = shape.y + shape.h;
+      return [
+        ["nw", shape.x, shape.y], ["ne", right, shape.y],
+        ["se", right, bottom], ["sw", shape.x, bottom],
+      ].map(([id, x, y]) => Object.assign({ id }, screenPoint(x, y)));
+    }
     if (sel.kind === "shape" && sel.obj.type === "rect" && sel.obj.w > 0 && sel.obj.h > 0) {
       const shape = sel.obj;
       const right = shape.x + shape.w;
@@ -1282,6 +1539,32 @@
       requestRender();
       return;
     }
+    if (state.tool === "magnify") {
+      const single = selectedObject();
+      const handle = hitActiveHandle(pos.sx, pos.sy);
+      if (handle && single && single.kind === "shape" && single.obj.type === "magnify") {
+        beginShapeHandle(event, pos, single.obj, handle);
+        return;
+      }
+      const hit = G.hitTestShape(state.shapes, pos.world.x, pos.world.y, G.HIT_SCREEN_PX / state.zoom);
+      if (hit && hit.type === "magnify") {
+        selectOnly("shape", hit.id);
+        beginMagnifyMove(event, pos, hit);
+        syncProps();
+        updateChrome();
+        requestRender();
+        return;
+      }
+      clearShapeSelection();
+      const snapped = snapPoint(snapGuides(), pos.world.x, pos.world.y, state.zoom);
+      const point = snapped || pos.world;
+      showSnap(snapped);
+      state.draft = { type: "magnify", x1: point.x, y1: point.y, x2: point.x, y2: point.y, square: false };
+      state.interaction = { mode: "magnify", pointerId: event.pointerId };
+      capture(event);
+      requestRender();
+      return;
+    }
     if (state.tool === "rect") {
       const snapped = snapPoint(snapGuides(), pos.world.x, pos.world.y, state.zoom);
       const point = snapped || pos.world;
@@ -1341,6 +1624,19 @@
         showSnap(hit);
         const note = hit ? snapLabel(hit) + "，" : "";
         setStatus(note + "长度 " + G.lineLength(state.draft.x1, state.draft.y1, state.draft.x2, state.draft.y2).toFixed(1));
+        syncBounds(live);
+        requestRender();
+        return;
+      }
+      if (interaction.mode === "magnify") {
+        const hit = event.shiftKey ? null : snapPoint(snapGuides(), live.world.x, live.world.y, state.zoom);
+        const point = hit || live.world;
+        state.draft.x2 = point.x;
+        state.draft.y2 = point.y;
+        state.draft.square = event.shiftKey;
+        showSnap(hit);
+        const box = G.rectangleFromCorners(state.draft.x1, state.draft.y1, point.x, point.y, event.shiftKey);
+        setStatus((hit ? snapLabel(hit) + "，" : "") + "取景 " + box.w.toFixed(1) + " × " + box.h.toFixed(1));
         syncBounds(live);
         requestRender();
         return;
@@ -1460,6 +1756,27 @@
       requestRender();
       return;
     }
+    if (interaction.mode === "magnify") {
+      const draft = state.draft;
+      state.draft = null;
+      state.interaction = null;
+      const shape = draft ? magnifyFromDraft(draft) : null;
+      if (shape && shape.w >= 8 && shape.h >= 8) {
+        shape.id = uid("shp");
+        state.shapes.push(shape);
+        selectOnly("shape", shape.id);
+        commitChange();
+        setStatus("已添加放大，倍幅 ×" + shape.scale);
+        syncProps();
+      } else {
+        setStatus("取景框过小，未生成");
+      }
+      state.snapPreview = null;
+      syncBounds(pos);
+      updateChrome();
+      requestRender();
+      return;
+    }
     if (interaction.mode === "rect") {
       const draft = state.draft;
       state.draft = null;
@@ -1514,7 +1831,12 @@
     state.snapPreview = null;
     if (changed) {
       commitChange();
-      const verb = finishedMode === "arc-radius" ? "已修改半径" : finishedMode === "rect-resize" ? "已调整矩形" : "已移动";
+      const verb = finishedMode === "arc-radius" ? "已修改半径"
+        : finishedMode === "rect-resize" ? "已调整矩形"
+        : finishedMode === "magnify-resize" ? "已调整取景框"
+        : finishedMode === "magnify-move" && interaction.part === "view" ? "已移动放大图"
+        : finishedMode === "magnify-move" && interaction.part === "source" ? "已移动取景框"
+        : "已移动";
       setStatus(snapped ? verb + "，" + snapLabel(snapped) : verb);
     }
     syncBounds(pos);
@@ -1570,11 +1892,11 @@
       });
       return shapeChanged || layerChanged;
     }
-    if (interaction.mode === "shape-handle") {
+    if (interaction.mode === "shape-handle" || interaction.mode === "magnify-move") {
       const shape = state.shapes.find((item) => item.id === interaction.id);
       return shape && JSON.stringify(shape) !== JSON.stringify(interaction.orig);
     }
-    if (interaction.mode === "resize" || interaction.mode === "arc-radius" || interaction.mode === "rect-resize") {
+    if (interaction.mode === "resize" || interaction.mode === "arc-radius" || interaction.mode === "rect-resize" || interaction.mode === "magnify-resize") {
       const list = interaction.mode === "resize" ? state.layers : state.shapes;
       const item = list.find((entry) => entry.id === interaction.id);
       return item && JSON.stringify(item) !== JSON.stringify(interaction.orig);
@@ -1585,6 +1907,42 @@
   function applyDrag(interaction, event, world) {
     const dx = world.x - interaction.startWorld.x;
     const dy = world.y - interaction.startWorld.y;
+    if (interaction.mode === "magnify-move") {
+      const shape = state.shapes.find((item) => item.id === interaction.id);
+      if (!shape) return;
+      Object.assign(shape, interaction.orig);
+      if (interaction.part === "view") {
+        shape.vx = interaction.orig.vx + dx;
+        shape.vy = interaction.orig.vy + dy;
+      } else if (interaction.part === "source") {
+        shape.x = interaction.orig.x + dx;
+        shape.y = interaction.orig.y + dy;
+      } else {
+        shape.x = interaction.orig.x + dx;
+        shape.y = interaction.orig.y + dy;
+        shape.vx = interaction.orig.vx + dx;
+        shape.vy = interaction.orig.vy + dy;
+      }
+      return;
+    }
+    if (interaction.mode === "magnify-resize") {
+      const shape = state.shapes.find((item) => item.id === interaction.id);
+      if (!shape) return;
+      const rect = G.resizeRect(
+        interaction.handle,
+        { x: interaction.orig.x, y: interaction.orig.y, w: interaction.orig.w, h: interaction.orig.h },
+        dx,
+        dy,
+        event.shiftKey,
+        1,
+        1
+      );
+      shape.x = rect.x;
+      shape.y = rect.y;
+      shape.w = Math.max(8, rect.w);
+      shape.h = Math.max(8, rect.h);
+      return;
+    }
     if (interaction.mode === "move-many") {
       (interaction.shapes || []).forEach((item) => {
         const shape = state.shapes.find((entry) => entry.id === item.id);
@@ -1825,6 +2183,14 @@
     const shape = G.hitTestShape(state.shapes, pos.world.x, pos.world.y, G.HIT_SCREEN_PX / state.zoom);
     if (shape) {
       const grouped = state.selection && state.selection.length > 1 && isSelected("shape", shape.id);
+      if (shape.type === "magnify" && !event.shiftKey && !grouped) {
+        if (!isSelected("shape", shape.id)) selectOnly("shape", shape.id);
+        beginMagnifyMove(event, pos, shape);
+        syncProps();
+        renderLayers();
+        requestRender();
+        return;
+      }
       if (shape.type === "arc" && !event.shiftKey && !grouped) {
         if (!isSelected("shape", shape.id)) selectOnly("shape", shape.id);
         state.interaction = {
@@ -1936,7 +2302,7 @@
   }
 
   function updateArcPreview(pos) {
-    if (state.tool === "line" || state.tool === "ellipse" || state.tool === "rect") {
+    if (state.tool === "line" || state.tool === "ellipse" || state.tool === "rect" || state.tool === "magnify") {
       showSnap(snapPoint(snapGuides(), pos.world.x, pos.world.y, state.zoom));
       requestRender();
       return;
@@ -1978,7 +2344,7 @@
 
   function beginShapeHandle(event, pos, shape, handle) {
     state.interaction = {
-      mode: shape.type === "rect" ? "rect-resize" : "shape-handle",
+      mode: shape.type === "magnify" ? "magnify-resize" : shape.type === "rect" ? "rect-resize" : "shape-handle",
       id: shape.id, handle, orig: clone(shape),
       startWorld: pos.world, startScreen: pos, pointerId: event.pointerId,
     };
@@ -2025,7 +2391,7 @@
   function restoreInteraction() {
     const interaction = state.interaction;
     if (!interaction) return;
-    if (interaction.mode === "line" || interaction.mode === "pending-line" || interaction.mode === "ellipse" || interaction.mode === "rect" || interaction.mode === "marquee") {
+    if (interaction.mode === "line" || interaction.mode === "pending-line" || interaction.mode === "ellipse" || interaction.mode === "rect" || interaction.mode === "magnify" || interaction.mode === "marquee") {
       if (interaction.mode !== "marquee") state.draft = null;
       state.snapPreview = null;
       return;
@@ -2038,7 +2404,7 @@
       const layer = state.layers.find((entry) => entry.id === item.id);
       if (layer) Object.assign(layer, item.orig);
     });
-    if (interaction.orig && (interaction.mode === "shape-handle" || interaction.mode === "arc-radius" || interaction.mode === "rect-resize")) {
+    if (interaction.orig && (interaction.mode === "shape-handle" || interaction.mode === "arc-radius" || interaction.mode === "rect-resize" || interaction.mode === "magnify-move" || interaction.mode === "magnify-resize")) {
       const shape = state.shapes.find((item) => item.id === interaction.id);
       if (shape) Object.assign(shape, interaction.orig);
     }
@@ -2373,7 +2739,7 @@
       note.className = "muted";
       note.textContent = items && items.length
         ? "已选 " + items.length + " 个。可以一起移动、复制或删除；图元还可以统一改样式。几何只编辑单个对象。"
-        : "选择直线、椭圆、圆弧或图片后，在这里修改。样式改完自动生效，几何要点「应用几何」。";
+        : "选择直线、椭圆、圆弧、放大或图片后，在这里修改。样式和几何都是改完自动生效。";
       fields.appendChild(note);
       return;
     }
@@ -2387,7 +2753,9 @@
             ? [["cx", "圆心 X"], ["cy", "圆心 Y"], ["rx", "横半径"], ["ry", "纵半径"]]
             : sel.obj.type === "rect"
               ? [["x", "X"], ["y", "Y"], ["w", "宽度"], ["h", "高度"]]
-              : [["x", "X"], ["y", "Y"]];
+              : sel.obj.type === "magnify"
+                ? [["x", "取景 X"], ["y", "取景 Y"], ["w", "取景宽"], ["h", "取景高"], ["vx", "放大图 X"], ["vy", "放大图 Y"], ["scale", "倍幅"]]
+                : [["x", "X"], ["y", "Y"]];
     const grid = document.createElement("div");
     grid.className = "fields";
     specs.forEach(([name, label]) => {
@@ -2403,8 +2771,12 @@
       input.addEventListener("keydown", (event) => {
         if (event.key === "Enter") {
           event.preventDefault();
-          applyGeometry();
+          input.blur();
         }
+      });
+      input.addEventListener("blur", () => {
+        if (!input.isConnected) return;
+        applyGeometry();
       });
       wrap.appendChild(input);
       grid.appendChild(wrap);
@@ -2508,8 +2880,10 @@
   function applyGeometry() {
     const sel = selectedObject();
     if (!sel) return;
+    const before = clone(sel.obj);
     const values = readGeom();
     if (!values) { setStatus("请输入有效数字"); return; }
+    let pinTopLeft = false;
     if (sel.kind === "layer") {
       if (sel.obj.locked) { setStatus("图层已锁定"); return; }
       const next = G.applyAspectSize(
@@ -2520,6 +2894,15 @@
         sel.obj.keepAspect !== false
       );
       if (!next) { setStatus("请输入有效的位置和尺寸"); return; }
+      const pageW = scroller.clientWidth / state.zoom;
+      const pageH = scroller.clientHeight / state.zoom;
+      const biggerThanPage = sel.obj.width > pageW + 0.5 || sel.obj.height > pageH + 0.5;
+      const shrinking = next.w < sel.obj.width - 1e-6 || next.h < sel.obj.height - 1e-6;
+      if (biggerThanPage && shrinking) {
+        next.x = 0;
+        next.y = 0;
+        pinTopLeft = true;
+      }
       sel.obj.x = next.x;
       sel.obj.y = next.y;
       sel.obj.width = next.w;
@@ -2544,6 +2927,17 @@
       sel.obj.y1 = values.y1;
       sel.obj.x2 = values.x2;
       sel.obj.y2 = values.y2;
+    } else if (sel.obj.type === "magnify") {
+      if (!(values.w >= 8) || !(values.h >= 8)) { setStatus("取景宽和高都需至少 8"); return; }
+      const scale = Math.round(Number(values.scale));
+      if (!Number.isInteger(scale) || scale < 2 || scale > 8) { setStatus("倍幅需为 2 到 8 的整数"); return; }
+      sel.obj.x = values.x;
+      sel.obj.y = values.y;
+      sel.obj.w = values.w;
+      sel.obj.h = values.h;
+      sel.obj.vx = values.vx;
+      sel.obj.vy = values.vy;
+      sel.obj.scale = scale;
     } else if (sel.obj.type === "rect") {
       if (!(values.w > 0) || !(values.h > 0)) { setStatus("宽和高都需大于 0"); return; }
       sel.obj.x = values.x;
@@ -2567,11 +2961,31 @@
       sel.obj.startAngle = G.normDeg(values.startAngle);
       sel.obj.endAngle = G.normDeg(values.endAngle);
     }
+    if (geometrySame(before, sel.obj)) return;
     commitChange();
     syncBounds(anchorPoint());
+    if (pinTopLeft) {
+      scroller.scrollLeft = 0;
+      scroller.scrollTop = 0;
+    }
     refreshGeomNumbers();
     setStatus("已应用几何");
     requestRender();
+  }
+
+  function geometrySame(before, after) {
+    const keys = before.type === "line" ? ["x1", "y1", "x2", "y2"]
+      : before.type === "magnify" ? ["x", "y", "w", "h", "vx", "vy", "scale"]
+      : before.type === "rect" ? ["x", "y", "w", "h"]
+      : before.type === "ellipse" ? ["cx", "cy", "rx", "ry"]
+      : before.type === "arc" ? ["cx", "cy", "r", "startAngle", "endAngle"]
+      : before.type ? ["x", "y"]
+      : ["x", "y", "width", "height"];
+    return keys.every((key) => {
+      const left = key.endsWith("Angle") ? G.normDeg(before[key]) : Number(before[key]);
+      const right = key.endsWith("Angle") ? G.normDeg(after[key]) : Number(after[key]);
+      return Math.abs(left - right) < 1e-6;
+    });
   }
 
   async function clearAll() {
@@ -2598,6 +3012,7 @@
     state.hoverId = null;
     state.zoom = 1;
     state.projectHandle = null;
+    state.desktopPath = null;
     state.projectName = "未命名.annot";
     pushHistory();
     rememberSaved();
@@ -2761,7 +3176,7 @@
     if (projectIndex >= 0) {
       const handle = handles[projectIndex] && handles[projectIndex].kind !== "directory" ? handles[projectIndex] : null;
       const companions = files.filter((file, index) => index !== projectIndex && isImageFile(file));
-      await loadProjectFile(files[projectIndex], handle, companions);
+      await loadProjectFile(files[projectIndex], handle, companions, desktopFilePath(files[projectIndex]));
       return;
     }
     const startedEmpty = state.layers.length === 0;
@@ -2791,7 +3206,17 @@
   async function openProject() {
     let chosen = null;
     try {
-      if (canUsePicker("showOpenFilePicker")) {
+      if (desktop()) {
+        const picked = await desktop().openFile({
+          filters: [
+            { name: "标注项目", extensions: ["annot"] },
+            { name: "旧版项目", extensions: ["json"] },
+          ],
+        });
+        if (!picked) return;
+        const file = new File([picked.data], picked.name);
+        chosen = { file, handle: null, desktopPath: picked.path };
+      } else if (canUsePicker("showOpenFilePicker")) {
         const [handle] = await window.showOpenFilePicker({
           multiple: false,
           types: [
@@ -2810,10 +3235,10 @@
       return;
     }
     if (!chosen) return;
-    await loadProjectFile(chosen.file, chosen.handle, []);
+    await loadProjectFile(chosen.file, chosen.handle, [], chosen.desktopPath || "");
   }
 
-  async function loadProjectFile(file, handle, companions) {
+  async function loadProjectFile(file, handle, companions, desktopPath) {
     let data;
     let packed = null;
     try {
@@ -2842,6 +3267,7 @@
     state.interaction = null;
     state.hoverId = null;
     state.projectHandle = handle || null;
+    state.desktopPath = desktopPath && /\.annot$/i.test(desktopPath) && !/\.json$/i.test(desktopPath) ? desktopPath : null;
     state.projectName = file.name;
     state.dirty = false;
     bumpSeq();
@@ -3144,6 +3570,33 @@
 
   async function saveProject() {
     const filename = projectDownloadName();
+    if (desktop()) {
+      let blob;
+      try { blob = await projectArchive(); } catch (err) { setStatus("保存失败"); return false; }
+      try {
+        const existing = state.desktopPath && /\.annot$/i.test(state.desktopPath) && !/\.json$/i.test(state.desktopPath) ? state.desktopPath : "";
+        const saved = await desktop().saveBytes({
+          defaultPath: filename,
+          filePath: existing,
+          filters: [{ name: "标注项目", extensions: ["annot"] }],
+          extension: "annot",
+          bytes: new Uint8Array(await blob.arrayBuffer()),
+        });
+        if (!saved) { setStatus("已取消保存"); return false; }
+        state.desktopPath = saved;
+        state.projectHandle = null;
+        state.projectName = basename(saved);
+        try { await persistSnapshot(); } catch (err) { /* the file is already written */ }
+        rememberSaved();
+        const summary = state.layers.length + " 个图层，" + state.shapes.length + " 个图元";
+        const packed = state.layers.filter((layer) => images.has(layer.id)).length;
+        setStatus("已保存 " + state.projectName + "（" + summary + "，" + packed + " 张图片已打包）");
+        return true;
+      } catch (err) {
+        setStatus("保存失败");
+        return false;
+      }
+    }
     const reuse = state.projectHandle
       && state.projectHandle.createWritable
       && canUsePicker("showSaveFilePicker")
@@ -3157,7 +3610,8 @@
       try {
         handle = await window.showSaveFilePicker({
           suggestedName: filename,
-          types: [{ description: "标注项目", accept: { "application/octet-stream": [".annot"] } }],
+          excludeAcceptAllOption: true,
+          types: [{ description: "标注项目", accept: { "application/x-weld-annot": [".annot"] } }],
         });
       } catch (err) {
         if (err && err.name === "AbortError" && performance.now() - started > 500) {
@@ -3222,6 +3676,11 @@
         rgba: pixels.data,
       });
     }
+    state.shapes.forEach((shape) => {
+      if (shape.type !== "magnify") return;
+      const picture = magnifyPicture(shape);
+      if (picture) pictures.push(picture);
+    });
     return G.buildEmf(state.shapes, pictures);
   }
 
@@ -3232,11 +3691,15 @@
       return;
     }
     try {
-      const response = await fetch("/api/copy-emf", { method: "POST", body: bytes });
-      if (!response.ok) throw new Error(await response.text());
+      if (desktop()) {
+        await desktop().copyEmf(bytes);
+      } else {
+        const response = await fetch("/api/copy-emf", { method: "POST", body: bytes });
+        if (!response.ok) throw new Error(await response.text());
+      }
       setStatus("已复制。在 Visio 中粘贴后取消组合，图片和图元会分开");
     } catch (err) {
-      setStatus("复制失败。请关掉旧窗口，用「打开工具.bat」重新打开后再试");
+      setStatus(desktop() ? "复制失败" : "复制失败。请关掉旧窗口，用 start.bat 重新打开后再试");
     }
   }
 
@@ -3252,7 +3715,15 @@
     }
     const name = exportStem() + ".emf";
     try {
-      if (canUsePicker("showSaveFilePicker")) {
+      if (desktop()) {
+        const saved = await desktop().saveBytes({
+          defaultPath: name,
+          filters: [{ name: "Enhanced Metafile", extensions: ["emf"] }],
+          extension: "emf",
+          bytes,
+        });
+        if (!saved) return;
+      } else if (canUsePicker("showSaveFilePicker")) {
         const handle = await window.showSaveFilePicker({
           suggestedName: name,
           types: [{ description: "Enhanced Metafile", accept: { "application/octet-stream": [".emf"] } }],
@@ -3300,7 +3771,15 @@
           const name = exportStem() + ".png";
           try {
             const bytes = await renderPng(size, dpi);
-            if (canUsePicker("showSaveFilePicker")) {
+            if (desktop()) {
+              const saved = await desktop().saveBytes({
+                defaultPath: name,
+                filters: [{ name: "PNG", extensions: ["png"] }],
+                extension: "png",
+                bytes,
+              });
+              if (!saved) return { id: "cancel" };
+            } else if (canUsePicker("showSaveFilePicker")) {
               const handle = await window.showSaveFilePicker({
                 suggestedName: name,
                 types: [{ description: "PNG", accept: { "image/png": [".png"] } }],

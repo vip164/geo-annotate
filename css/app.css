@@ -56,6 +56,72 @@ button.active {
 
 button.danger:hover:not(:disabled) { color: var(--danger); border-color: #e4b4ae; }
 
+.titlebar {
+  display: none;
+  align-items: stretch;
+  height: 36px;
+  width: 100%;
+  background: var(--white);
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+  -webkit-app-region: drag;
+  user-select: none;
+  position: relative;
+  z-index: 30;
+}
+
+body.desktop .titlebar { display: flex; }
+
+.title-menus {
+  display: flex;
+  align-items: stretch;
+  -webkit-app-region: no-drag;
+}
+
+.title-menu { position: relative; display: flex; }
+
+.title-menu-btn {
+  border: 0;
+  background: transparent;
+  border-radius: 4px;
+  padding: 0 10px;
+  color: var(--ink);
+}
+
+.title-menu-btn:hover,
+.title-menu-btn.open { background: var(--blue-soft); }
+
+.title-drag { flex: 1; }
+
+.title-dropdown {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 4px;
+  min-width: 196px;
+  padding: 4px;
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+}
+
+.title-dropdown button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  border-radius: 4px;
+  padding: 6px 8px;
+  text-align: left;
+}
+
+.title-dropdown button span { color: var(--muted); }
+
+.title-dropdown button:hover:not(:disabled) { background: var(--blue-soft); }
+
 .toolbar {
   display: flex;
   flex-wrap: wrap;
